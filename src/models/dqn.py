@@ -330,7 +330,7 @@ class DQNEstimator(MineEstimator):
         write_plan_csv(folder / "policy_best.csv", max(self.policy_, key=lambda r: r.evaluation.npv).plan)
         write_json(folder / "training.json", {
             "episodes": [asdict(e) for e in self.history_],
-            "policy_rollouts": [{k: v for k, v in asdict(r).items() if k != "plan"} for r in self.policy_]})
+            "policy_rollouts": [asdict(r) for r in self.policy_]})
         plot_history([e.npv for e in self.history_], folder / "training.svg")
 
     def compare_reference(self, reference_npv: float) -> dict[str, int]:

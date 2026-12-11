@@ -111,11 +111,24 @@ Excel del cliente (caso de 105 bloques y 1 período, y caso de 495 bloques y 2 p
 python -m tools.prepare_blocks data/raw/data.xlsx --surface z-max --sheet "105 Bloques" \
     --map ID=id X=x Y=y Z=z Valor=value
 python -m tools.extract_solution data/raw/data.xlsx
+```
 
+Para reproducir el caso de **495 bloques**, obtén el Excel del cliente de dos períodos
+y guárdalo como `data/raw/Bloques495_2p.xlsx`. Git ignora los datos del cliente. Desde
+la raíz del repositorio, en el entorno definido en `environment.yml`, ejecuta:
+
+```bash
 python -m tools.prepare_blocks data/raw/Bloques495_2p.xlsx --surface z-max --sheet "495 Bloques" \
     --map ID=id X=x Y=y Z=z Valor=value
 python -m tools.extract_solution data/raw/Bloques495_2p.xlsx
+python main.py experiments --config configs/config.yml
 ```
+
+El YAML común usa rutas relativas al repositorio, semillas de 0 a 9, capacidad de 108
+bloques por período y descuento del 8 %. Los presupuestos y recorridos de evaluación
+están en el YAML de cada modelo. La solución de VAN 705.437 citada en el informe es
+la referencia del cliente. El reporte recalcula su VAN y verifica la factibilidad
+del plan. Una certificación de optimalidad requeriría una comprobación adicional.
 
 `extract_solution` lee la solución pintada en la hoja `Resultado`, sea cual sea el tamaño de
 la grilla, y asigna a cada bloque el período de su color según la leyenda (Período 1 del
@@ -210,8 +223,9 @@ Contenido de `report.json` (uno por modelo):
   modelo) y los propios del modelo (`diagnostics`).
 - El resumen agrega media, desviación estándar e IC 95 % del VAN (t de Student; nulos con 1
   semilla) y el costo hasta el mejor plan.
-- La comparación con la solución de referencia se lee **después** de entrenar y guardar
-  todas las semillas del modelo: si el plan entregado la iguala (`matches_reference`), su
+- La solución de referencia (`reference.kind: provided_plan`) se evalúa después de
+  entrenar y guardar todas las semillas. El reporte indica si el plan entregado la
+  iguala (`matches_reference`), su
   brecha (`gap_percent` = 100·(ref − VAN)/|ref|), los contadores en el momento en que la
   alcanzó (`cost_to_reference`, nulo si nunca) y los conteos propios del modelo
   (`reference`). En el resumen, `cost_to_reference_mean` y `_std` promedian **solo** las
@@ -220,7 +234,10 @@ Contenido de `report.json` (uno por modelo):
 - `seed-<n>/`: los archivos de cada modelo (por defecto, `plan.csv`). En Q-learning:
   - `best_observed.csv`: mejor plan observado durante el entrenamiento (el plan entregado).
   - `policy_best.csv`: mejor plan construido con la política aprendida.
-  - `training.json` y `q-table.json`: historial de episodios, rollouts y tabla Q.
+  - `training.json`: historial de episodios y detalle de cada recorrido de evaluación,
+    con el plan completo, su VAN, factibilidad y motivo de término. Un plan vacío tiene
+    la lista `plan.extractions` vacía.
+  - `q-table.json`: tabla Q para los modelos tabulares.
   - `training.svg`: curva de aprendizaje.
 
 En Q-learning, el presupuesto (`cost_unit`) son las transiciones reales; `cost` también

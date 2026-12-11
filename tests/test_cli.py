@@ -15,7 +15,9 @@ from configs.config_settings import EnvironmentParameters, ProblemParameters, Tu
 from configs.model_settings import parse_model_settings
 from main import execute, parser
 from src.data.dataset import load_mine, load_solution
+from src.data.instance import MineInstance
 from src.data.precedences import pit_precedences
+from src.evaluation.metrics import Extraction, Plan, checked_evaluation
 from src.models.q_learning import QLearningParams
 from src.models.register import load_models, load_settings
 
@@ -194,6 +196,7 @@ class CLITests(unittest.TestCase):
             self.assertNotIn("matches_reference", report["seeds"][0])
             report = json.loads((second / "report.json").read_text())
             summary, row = report["summary"], report["seeds"][0]
+            self.assertEqual(report["reference"]["kind"], "provided_plan")
             self.assertEqual(summary["reference_npv"], 70)
             self.assertEqual(summary["matches_reference"], int(row["matches_reference"]))
             self.assertEqual(summary["reference"], row["reference"])  # one seed: totals = its counts
@@ -217,6 +220,13 @@ class CLITests(unittest.TestCase):
             self.assertEqual(row["blocks"], len(delivered.entries))
             self.assertEqual(row["score"], row["diagnostics"]["best_observed"]["npv"])
             self.assertEqual(row["diagnostics"]["training"]["transitions"], 300)
+            instance = MineInstance(mine, pit_precedences(mine))
+            training = json.loads((result / row["artifacts"] / "training.json").read_text())
+            for rollout in training["policy_rollouts"]:
+                plan = Plan(tuple(Extraction(**entry) for entry in rollout["plan"]["extractions"]))
+                verified = checked_evaluation(instance, plan)
+                self.assertEqual(verified.npv, rollout["evaluation"]["npv"])
+                self.assertTrue(rollout["evaluation"]["feasible"])
 
     def test_evaluate_plan_with_and_without_order(self):
         with tempfile.TemporaryDirectory() as directory:

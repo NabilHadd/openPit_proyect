@@ -117,6 +117,7 @@ def model_report(mode: str, config: RunConfig, instance: MineInstance, key: str,
     reference = None
     if reference_file is not None:
         reference, _ = plan_report(instance, load_solution(reference_file, instance.mine))
+        reference["kind"] = "provided_plan"
         if reference["feasible"]:
             summary.update(compare_reference(runs, rows, reference["npv"]))
     report.update(status="ok", reference=reference, seeds=rows, summary=summary)
