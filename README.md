@@ -20,11 +20,24 @@ el mineral está bajo estéril y ningún cono es rentable por sí solo.
 | `prioritized_sweeping` | `src/models/prioritized_sweeping.py` | Como Dyna-Q, pero actualiza primero los pares de mayor \|error TD\| (> `theta`) y propaga hacia sus predecesores | `transitions`; además `planning_updates`, `queue_pushes` |
 | `dqn` | `src/models/dqn.py` | Q-learning con una red neuronal pequeña en vez de la tabla: la red recibe atributos del cono de cada acción, así que generaliza entre bloques; memoria de repetición y red objetivo | `transitions` (acciones de cono); además `updates` (de la red) |
 
-Los tres tabulares caminan con el cursor de 6 direcciones y parten del bloque inicial forzado
-(réplica de Quelopana & Navarra); `dqn` usa la vista por conos del entorno (cada acción extrae
-el cono completo de un bloque, sin cursor ni inicio forzado), así que sus transiciones no se
-comparan con las de los tabulares. Con `planning_steps: 0`, Dyna-Q y Prioritized Sweeping son
-exactamente Q-learning.
+**Espacio de acciones (`action_space`, en el YAML de cada modelo).** Los cuatro modelos pueden
+recorrer la mina de dos formas:
+
+- `cursor` (por defecto en los tabulares): caminan con el cursor de 6 direcciones desde el
+  bloque inicial (réplica de Quelopana & Navarra); cada paso extrae el cono pendiente del
+  bloque al que llega, y en el primer paso pueden detenerse sin extraer nada.
+- `cone` (por defecto en `dqn`): elección libre: cada acción extrae el cono completo de
+  cualquier bloque cuyo cono pendiente quepa en la capacidad, sin cursor ni bloque inicial.
+
+Con `action_space: cone` los tabulares exploran igual que DQN, lo que permite compararlos con
+las mismas acciones (requiere `state: physical`). DQN con `cursor` describe cada movimiento con
+el cono del bloque al que llega. Las transiciones solo se comparan entre modelos con el mismo
+`action_space`. Con `planning_steps: 0`, Dyna-Q y Prioritized Sweeping son exactamente
+Q-learning, con cualquiera de los dos.
+
+`configs/cone/` deja listo ese experimento: los 4 modelos con `action_space: cone`, el mismo
+presupuesto (20.000 transiciones), la misma exploración y 10 semillas:
+`python main.py experiments --config configs/cone/config.yml`.
 
 **Potencial de estéril repartido** (`src/training/potential.py`): estimación del valor que
 queda por ganar. Cada bloque de mineral paga el estéril de su cono, pero un estéril que está
@@ -59,7 +72,8 @@ están comentados en `configs/<clave>.yml`.
 │   │   ├── instance.py        # MineInstance: mina, precedencias, problema y entorno que recibe cada modelo
 │   │   └── precedences.py     # Regla de precedencia del talud
 │   ├── envs/mine_env.py       # Entorno: simulador puro (transition), episodio vivo (reset/step) y vista
-│   │                          # por conos (cone_actions, extract, cone_step), la que usa DQN
+│   │                          # por conos (cone_actions, extract, cone_step); action_space elige cuál
+│   │                          # usan view_actions/view_step y el episodio vivo
 │   ├── models/
 │   │   ├── base.py            # MineEstimator: contrato común (estimador de scikit-learn, costo y traza)
 │   │   ├── register.py        # @register y REGISTRY: clave -> estimador y dataclass de hiperparámetros;
@@ -163,14 +177,15 @@ modelo. Una clave desconocida, en cualquiera de los dos, es un error.
 
 | Sección | Parámetros |
 |---|---|
-| `params` | `state` (`physical` \| `position`), `alpha`, `gamma`, `epsilon`, `epsilon_schedule` (`linear` \| `constant`), `transitions` (presupuesto por semilla), `policy_rollouts` (planes construidos con la política aprendida), `initial_q` (`zero` \| `shared_waste`: valor inicial de Q) |
+| `params` | `state` (`physical` \| `position`), `alpha`, `gamma`, `epsilon`, `epsilon_schedule` (`linear` \| `constant`), `transitions` (presupuesto por semilla), `policy_rollouts` (planes construidos con la política aprendida), `initial_q` (`zero` \| `shared_waste`: valor inicial de Q), `action_space` (`cursor` \| `cone`: movimientos desde el bloque inicial o elección libre de conos; `cone` requiere `state: physical`) |
 | `tuning.distributions` | distribución de cada parámetro de `params` a ajustar: `uniform` y `loguniform` (`low`, `high`), `randint` (`low`, `high` enteros, ambos incluidos) o `choice` (`values`); un parámetro entero solo acepta `randint` o `choice`. Los que no aparecen quedan fijos. Se valida al leer el archivo. `transitions` y `policy_rollouts` no se ajustan |
 
 `configs/dyna_q.yml` y `configs/prioritized_sweeping.yml`: los mismos `params` que Q-learning
 (con `state: physical` obligatorio) más `planning_steps` (actualizaciones de planificación por
 paso real; 0 = Q-learning) y, en Prioritized Sweeping, `theta` (prioridad mínima para entrar a
 la cola, en unidades de VAN). `configs/dqn.yml`: `gamma`, `epsilon`, `epsilon_schedule`,
-`transitions` (acciones de cono por semilla) y `policy_rollouts` como los tabulares, más la red
+`transitions` (acciones por semilla) y `policy_rollouts` como los tabulares, `action_space`
+(`cone` por defecto \| `cursor`), más la red
 (`hidden_units`, `hidden_layers`, `learning_rate`) y el entrenamiento (`batch_size`,
 `replay_size`, `warmup` transiciones al azar antes de entrenar, `train_every`, `target_update`
 transiciones entre copias de la red objetivo).

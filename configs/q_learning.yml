@@ -11,6 +11,12 @@ params:
   policy_rollouts: 20    # planes construidos con la política aprendida.
   initial_q: zero        # valor inicial de Q: zero = 0 | shared_waste = potencial de estéril repartido
                          # (src/training/potential.py; equivale a reward shaping por potencial)
+  action_space: cursor   # cómo se mueve el agente por la mina:
+                         #   cursor = movimientos: parte en el bloque inicial y avanza en 6 direcciones
+                         #            (cada paso extrae el cono del bloque al que llega). Réplica de Quelopana & Navarra.
+                         #   cone   = libre, como DQN: elige cualquier bloque y extrae su cono completo hacia
+                         #            arriba (sin cursor ni bloque inicial). Requiere state: physical.
+                         # Las transiciones solo se comparan entre modelos con el mismo action_space.
 
 tuning:                  # modo tuning por búsqueda aleatoria (aún no implementado)
   distributions:         # parámetros de params a ajustar; los que no aparecen quedan fijos en su valor de params

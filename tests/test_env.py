@@ -9,12 +9,12 @@ from src.envs.mine_env import ADVANCE, START, STOP, MineEnv, State
 from src.evaluation.metrics import Extraction, Plan, evaluate_plan
 
 
-def layered(problem=ProblemParameters(), max_steps=20, horizon="finite"):
+def layered(problem=ProblemParameters(), max_steps=20, horizon="finite", action_space="cursor"):
     mine = Mine((Block(1, 0, 0, 3, 5, tonnes=2), Block(2, 0, 0, 2, -4, tonnes=3),
                  Block(3, 0, 0, 1, 15, tonnes=1), Block(4, 0, 1, 3, -2, tonnes=1),
                  Block(5, 5, 5, 3, -1, tonnes=1)))
     rules = Precedences({1: (), 2: (1, 4), 3: (2,), 4: (), 5: ()})
-    return MineEnv(mine, problem, rules, EnvironmentParameters(max_steps, horizon))
+    return MineEnv(mine, problem, rules, EnvironmentParameters(max_steps, horizon), action_space)
 
 
 class EnvironmentTests(unittest.TestCase):
@@ -218,6 +218,39 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(env.cone_actions(done), ())
         with self.assertRaises(ValueError):
             env.cone_step(done, ADVANCE)
+
+    def test_action_space_cone_drives_the_live_episode_with_the_cone_view(self):
+        """action_space: cone makes reset/step/available_actions use cone_actions/cone_step:
+        no start block, any cone first; cursor (the default) keeps the walk."""
+        self.assertEqual(layered().action_space, "cursor")
+        env = layered(ProblemParameters(2, 0.1), action_space="cone")
+        self.assertEqual(env.available_actions(), env.cone_actions(env.state))
+        self.assertNotIn(START, env.available_actions())
+        _, reward, done = env.step(3)  # cone of 3 = {1, 4, 2, 3}: 5 - 2 - 4 + 15
+        self.assertEqual((reward, done), (14, False))
+        self.assertEqual({e.block_id for e in env.plan.extractions}, {1, 2, 3, 4})
+        self.assertEqual(env.available_actions(), env.cone_actions(env.state))
+        env.step(ADVANCE)
+        _, reward, done = env.step(5)
+        self.assertAlmostEqual(reward, -1 / 1.1)
+        self.assertEqual((done, env.termination_reason), (True, "all_extracted"))
+        self.assertTrue(evaluate_plan(env.mine, env.plan, env.parameters, env.precedences).feasible)
+        fresh = layered(action_space="cone")
+        for action in ("down", START, True, 3.0, 99):
+            with self.subTest(action=action), self.assertRaises(ValueError):
+                fresh.step(action)
+        with self.assertRaisesRegex(ValueError, "action_space"):
+            layered(action_space="free")
+
+    def test_view_actions_and_view_step_follow_action_space(self):
+        for space in ("cursor", "cone"):
+            env = layered(ProblemParameters(2, 0.1, 4, "tonnes"), action_space=space)
+            state = env.initial_state()
+            expected = env.actions(state) if space == "cursor" else env.cone_actions(state)
+            self.assertEqual(env.view_actions(state), expected)
+            action = expected[0]
+            plain = env.transition(state, action) if space == "cursor" else env.cone_step(state, action)
+            self.assertEqual(env.view_step(state, action), plain)
 
     def test_state_has_no_phase(self):
         self.assertNotIn("phase", State.__dataclass_fields__)

@@ -1,8 +1,13 @@
 """DQN (Mnih et al., 2015) over the cone view of the mine environment, with a small network
 that generalizes BETWEEN BLOCKS.
 
-Actions are those of MineEnv.cone_actions: extract the pending cone of a block (every plan
-is feasible), advance the period, or stop. There is no cursor and no forced start.
+Actions depend on `action_space` (MineEnv, src/envs/mine_env.py):
+- cone (default): those of MineEnv.cone_actions: extract the pending cone of any block
+  (every plan is feasible), advance the period, or stop. No cursor and no forced start.
+- cursor: those of MineEnv.actions, as the tabular models: start at the start block, then
+  move in 6 directions (each move extracts the pending cone of the block it reaches,
+  possibly an empty one), advance the period, or stop. The features of a move are those of
+  the cone of the block it reaches; its transitions are comparable with the tabular ones.
 
 Q(s, a) is not a table: a small multilayer perceptron (scikit-learn's MLPRegressor, trained
 online with partial_fit) receives a FEATURE VECTOR of the pair (state, action) and returns
@@ -35,10 +40,10 @@ features of the actions of its next state, so a target needs no recomputation; a
 minibatch of batch_size transitions updates the network towards targets computed with a
 TARGET network, a copy of the network refreshed every target_update transitions.
 
-Budget and cost: transitions = cone actions taken (cost_unit). One transition extracts a
-whole cone, not one block as the cursor of the tabular models does, so transitions are not
-comparable across the two families. Delivered plan: the best plan observed while training,
-as in the tabular models; policy rollouts are diagnostics.
+Budget and cost: transitions = actions taken (cost_unit). In the cone view one transition
+extracts a whole chosen cone, in the cursor view it is one move, so transitions are
+comparable only between models with the same action_space. Delivered plan: the best plan
+observed while training, as in the tabular models; policy rollouts are diagnostics.
 """
 
 from collections import Counter, deque
@@ -58,7 +63,7 @@ from sklearn.utils.validation import check_is_fitted
 
 from configs import integer
 from src.data.instance import MineInstance
-from src.envs.mine_env import ADVANCE, STOP, MineEnv, State
+from src.envs.mine_env import ACTION_SPACES, ADVANCE, STOP, MineEnv, State
 from src.evaluation.metrics import Extraction, Plan, block_usage, checked_evaluation, same_value
 from src.evaluation.plots import plot_history
 from src.evaluation.reporter import write_json, write_plan_csv
@@ -77,7 +82,8 @@ class DQNParams:
     models (transitions counts cone actions). Network: hidden_layers layers of hidden_units
     ReLU units, Adam with learning_rate. Replay: replay_size transitions, minibatches of
     batch_size every train_every transitions after warmup random ones; the target network is
-    refreshed every target_update transitions."""
+    refreshed every target_update transitions. action_space: cone (any cone) or cursor
+    (6-direction walk from the start block, as the tabular models)."""
     gamma: float = 1.0
     epsilon: float = 0.3
     epsilon_schedule: str = "constant"
@@ -91,6 +97,7 @@ class DQNParams:
     warmup: int = 1_000
     train_every: int = 1
     target_update: int = 500
+    action_space: str = "cone"
 
     FIXED: ClassVar[tuple[str, ...]] = ("transitions", "policy_rollouts")
     SMOKE: ClassVar[dict] = {"transitions": 300, "policy_rollouts": 2, "warmup": 50, "replay_size": 300,
@@ -99,6 +106,8 @@ class DQNParams:
     def __post_init__(self):
         if self.epsilon_schedule not in SCHEDULES:
             raise ValueError(f"epsilon_schedule debe ser uno de {sorted(SCHEDULES)}")
+        if self.action_space not in ACTION_SPACES:
+            raise ValueError(f"action_space debe ser uno de {list(ACTION_SPACES)}")
         if not 0 <= self.gamma <= 1 or not 0 <= self.epsilon <= 1:
             raise ValueError("gamma y epsilon deben estar en [0, 1]")
         if not 0 < self.learning_rate < 1:
@@ -112,14 +121,19 @@ class DQNParams:
 
 
 class ConeFeatures:
-    """Actions of a state (as MineEnv.cone_actions, without STOP) and their feature rows,
-    computed with matrix products over the cone membership matrix."""
+    """Actions of a state without STOP (as MineEnv.cone_actions with action_space cone, as
+    MineEnv.actions with cursor) and their feature rows, computed with matrix products over
+    the cone membership matrix. A cursor move is described by the cone of the block it
+    reaches (empty if that block was already extracted)."""
 
-    def __init__(self, env: MineEnv, potential: SharedWastePotential):
-        self.env, self.parameters = env, env.parameters
+    def __init__(self, env: MineEnv, potential: SharedWastePotential, action_space: str = "cone"):
+        if action_space not in ACTION_SPACES:
+            raise ValueError(f"action_space debe ser uno de {list(ACTION_SPACES)}")
+        self.env, self.parameters, self.action_space = env, env.parameters, action_space
         ids = sorted(env.blocks)
         self.index = {block_id: n for n, block_id in enumerate(ids)}
         self.candidates = [b for b in env.order if env.blocks[b].reachable]  # order of cone_actions
+        self.row_of = {block_id: row for row, block_id in enumerate(self.candidates)}
         members = np.zeros((len(self.candidates), len(ids)))
         for row, block_id in enumerate(self.candidates):
             members[row, [self.index[i] for i in env.cones[block_id]]] = 1.0
@@ -156,26 +170,36 @@ class ConeFeatures:
         return (np.maximum(net, 0.0) * alive).sum(axis=1)
 
     def __call__(self, state: State) -> tuple[tuple, np.ndarray]:
-        """(actions, features): every action of cone_actions(state) except STOP, one row each."""
+        """(actions, features): every action of the view (action_space) except STOP, one row each."""
         if state.terminal:
             return (), np.zeros((0, N_FEATURES))
         parameters = self.parameters
         pending = self.pending(state)
-        cone = self.members * pending[None, :]            # pending blocks of each candidate's cone
-        alive = pending[[self.index[b] for b in self.candidates]] > 0
-        used = cone @ self.usage
-        if parameters.capacity is None:
-            fits = np.ones(len(self.candidates), dtype=bool)
-        else:
-            total = state.used + used
-            fits = (total <= parameters.capacity) | np.isclose(total, parameters.capacity, rtol=1e-12, atol=0)
-        rows = np.flatnonzero(alive & fits)
+        if self.action_space == "cone":
+            cone = self.members * pending[None, :]            # pending blocks of each candidate's cone
+            alive = pending[[self.index[b] for b in self.candidates]] > 0
+            used = cone @ self.usage
+            if parameters.capacity is None:
+                fits = np.ones(len(self.candidates), dtype=bool)
+            else:
+                total = state.used + used
+                fits = (total <= parameters.capacity) | np.isclose(total, parameters.capacity, rtol=1e-12, atol=0)
+            rows = np.flatnonzero(alive & fits)
+            chosen, chosen_used = cone[rows], used[rows]
+            actions = [self.candidates[r] for r in rows]
+            advance = state.period + 1 < parameters.periods
+        else:  # cursor: the moves of MineEnv.actions, each described by the cone of the block it reaches
+            legal = self.env.actions(state)
+            actions = [a for a in legal if a not in (ADVANCE, STOP)]
+            rows = np.array([self.row_of[self.env.destination(state, a)] for a in actions], dtype=int)
+            chosen = self.members[rows] * pending[None, :]
+            chosen_used = chosen @ self.usage
+            advance = ADVANCE in legal
         discount = 1.0 / (1.0 + parameters.discount_rate) ** state.period
         phi_now = float(self.potential(pending)[0])
         done = len(state.extracted) / self.reachable
         features = np.zeros((len(rows) + 1, N_FEATURES))
         if len(rows):
-            chosen = cone[rows]
             after = self.potential(pending[None, :] - chosen)
             features[:len(rows), 0] = (chosen @ self.value) * discount / self.scale
             features[:len(rows), 1] = (after - phi_now) * discount / self.scale
@@ -183,12 +207,11 @@ class ConeFeatures:
             features[:len(rows), 3] = chosen.sum(axis=1) / self.reachable
             features[:len(rows), 4] = self.depth[rows]
             if parameters.capacity is not None:
-                features[:len(rows), 5] = (state.used + used[rows]) / parameters.capacity
+                features[:len(rows), 5] = (state.used + chosen_used) / parameters.capacity
             features[:len(rows), 6] = state.period / parameters.periods
             features[:len(rows), 7] = done
             features[:len(rows), 8] = phi_now * discount / self.scale
-        actions = [self.candidates[r] for r in rows]
-        if state.period + 1 < parameters.periods:
+        if advance:
             next_discount = discount / (1.0 + parameters.discount_rate)
             features[len(rows)] = (0, 0, 0, 0, 0, 0, (state.period + 1) / parameters.periods, done,
                                    phi_now * next_discount / self.scale, 1)
@@ -204,7 +227,8 @@ class DQNEstimator(MineEstimator):
 
     def __init__(self, gamma=1.0, epsilon=0.3, epsilon_schedule="constant", transitions=20_000,
                  policy_rollouts=20, hidden_units=32, hidden_layers=2, learning_rate=0.001, batch_size=32,
-                 replay_size=10_000, warmup=1_000, train_every=1, target_update=500, random_state=0):
+                 replay_size=10_000, warmup=1_000, train_every=1, target_update=500, action_space="cone",
+                 random_state=0):
         self.gamma = gamma
         self.epsilon = epsilon
         self.epsilon_schedule = epsilon_schedule
@@ -218,15 +242,17 @@ class DQNEstimator(MineEstimator):
         self.warmup = warmup
         self.train_every = train_every
         self.target_update = target_update
+        self.action_space = action_space
         self.random_state = random_state
 
     # --- contract -------------------------------------------------------------------------
 
     def fit(self, instance: MineInstance) -> "DQNEstimator":
         self._check_params()
-        env = MineEnv(instance.mine, instance.problem, instance.precedences, instance.environment)
+        env = MineEnv(instance.mine, instance.problem, instance.precedences, instance.environment,
+                      self.action_space)
         potential = SharedWastePotential(env.blocks, env.cones, instance.problem.discount_rate)
-        self.features_ = ConeFeatures(env, potential)
+        self.features_ = ConeFeatures(env, potential, self.action_space)
         self.rng_ = random.Random(self.random_state)
         self._replay_rng = np.random.default_rng(self.random_state)
         self.network_ = MLPRegressor(hidden_layer_sizes=(self.hidden_units,) * self.hidden_layers,
@@ -248,7 +274,7 @@ class DQNEstimator(MineEstimator):
                     end = "episode_cap"
                     break
                 if not actions:  # only STOP is left
-                    step = env.cone_step(state, STOP)
+                    step = env.view_step(state, STOP)
                     transitions += 1
                     steps += 1
                     end = step.reason
@@ -257,7 +283,7 @@ class DQNEstimator(MineEstimator):
                 explore = transitions < self.warmup or self.rng_.random() < epsilon
                 choice = self.rng_.randrange(len(actions)) if explore else self._greedy(rows, self.rng_)
                 action = STOP if choice is None else actions[choice]
-                step = env.cone_step(state, action)
+                step = env.view_step(state, action)
                 transitions += 1
                 steps += 1
                 if step.extracted:
@@ -392,7 +418,7 @@ class DQNEstimator(MineEstimator):
             best = max(0.0, float(values.max())) if len(values) else 0.0
             ties += sum(1 for v in values if v == best) + (best == 0.0) > 1
             choice = self._greedy(rows, rng) if actions else None
-            step = env.cone_step(state, STOP if choice is None else actions[choice])
+            step = env.view_step(state, STOP if choice is None else actions[choice])
             steps += 1
             extractions.extend(Extraction(i, step.state.period) for i in step.extracted)
             state = step.state

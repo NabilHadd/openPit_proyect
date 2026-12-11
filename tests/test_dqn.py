@@ -11,7 +11,7 @@ from configs.config_settings import EnvironmentParameters, ProblemParameters
 from src.data.dataset import Block, Mine
 from src.data.instance import MineInstance
 from src.data.precedences import Precedences
-from src.envs.mine_env import ADVANCE, STOP, MineEnv
+from src.envs.mine_env import ADVANCE, START, STOP, MineEnv
 from src.evaluation.tiny_oracle import enumerate_tiny, tiny_mine
 from src.models.dqn import ConeFeatures, DQNEstimator, DQNParams
 from src.models.q_learning import QLearningEstimator
@@ -127,6 +127,65 @@ class ConeFeaturesTests(unittest.TestCase):
                     if not step.terminal:
                         stack.append(step.state)
             self.assertGreater(checked, 10)
+
+
+class CursorTests(unittest.TestCase):
+    """action_space: cursor, the 6-direction walk of the tabular models."""
+
+    def test_cursor_actions_are_those_of_the_walk_and_rows_match_the_simulator(self):
+        mine = Mine((Block(1, 0, 0, 3, 5, tonnes=2), Block(2, 0, 0, 2, -4, tonnes=3),
+                     Block(3, 0, 0, 1, 15, tonnes=1), Block(4, 0, 1, 3, -2, tonnes=1),
+                     Block(5, 5, 5, 3, -1, tonnes=1)))
+        rules = Precedences({1: (), 2: (1, 4), 3: (2,), 4: (), 5: ()})
+        for problem in (ProblemParameters(), ProblemParameters(2, 0.1, 2), ProblemParameters(3, 0.15, 4, "tonnes")):
+            env = MineEnv(mine, problem, rules, EnvironmentParameters(4, "finite"))  # the clock bounds the walk
+            phi = SharedWastePotential(env.blocks, env.cones, problem.discount_rate)
+            features = ConeFeatures(env, phi, "cursor")
+            stack, seen, checked = [env.initial_state()], set(), 0
+            while stack:
+                state = stack.pop()
+                if state in seen:
+                    continue
+                seen.add(state)
+                actions, rows = features(state)
+                self.assertEqual(actions, tuple(a for a in env.actions(state) if a != STOP))
+                self.assertEqual(len(rows), len(actions))
+                for action, row in zip(actions, rows):
+                    step = env.transition(state, action)
+                    with self.subTest(problem=problem, action=action):
+                        self.assertAlmostEqual(row[0] * features.scale, step.reward)
+                        self.assertAlmostEqual(row[1] * features.scale,
+                                               (phi.undiscounted(step.state.extracted) - phi.undiscounted(state.extracted))
+                                               / (1 + problem.discount_rate) ** state.period)
+                        self.assertEqual(row[9], float(action == ADVANCE))
+                    checked += 1
+                    if not step.terminal:
+                        stack.append(step.state)
+            self.assertGreater(checked, 10)
+        self.assertEqual(features(env.initial_state())[0], (START,))
+
+    def test_cursor_walk_reaches_the_optimum_of_the_walk_on_the_tiny_mine(self):
+        mine, rules = tiny_mine()
+        environment = EnvironmentParameters(20, "external")
+        instance = MineInstance(mine, rules, ProblemParameters(), environment)
+        target = enumerate_tiny(mine, rules, environment).optimum
+        env = MineEnv(mine, ProblemParameters(), rules, environment)
+        start_cone = list(env.cone_order[env.start_id])
+        for seed in range(3):
+            with self.subTest(seed=seed):
+                model = DQNEstimator(transitions=600, warmup=100, replay_size=600, target_update=100,
+                                     policy_rollouts=2, action_space="cursor", random_state=seed).fit(instance)
+                self.assertAlmostEqual(model.score(instance), target)
+                self.assertEqual(model.counters_["transitions"], 600)
+                delivered = [e.block_id for e in model.predict(instance).extractions]
+                self.assertEqual(delivered[:len(start_cone)], start_cone)  # the walk begins at the start block
+                self.assertTrue(all(r.evaluation.feasible for r in model.policy_))
+
+    def test_cone_stays_the_default(self):
+        self.assertEqual(DQNEstimator().action_space, "cone")
+        self.assertEqual(DQNParams().action_space, "cone")
+        with self.assertRaisesRegex(ValueError, "action_space"):
+            DQNParams(action_space="free")
 
 
 class DQNTests(unittest.TestCase):

@@ -1,6 +1,14 @@
 """Tabular value learning over the spatial mine environment: what Q-learning, Dyna-Q and
 prioritized sweeping share. Not registered itself; each model is a registered subclass.
 
+- action_space: how the agent moves through the mine (MineEnv, src/envs/mine_env.py).
+  cursor (default): the 6-direction walk from the start block (Quelopana & Navarra); each
+  move extracts the pending cone of the block it reaches. cone: free choice, as DQN: any
+  pending cone that fits the capacity left, advance period or stop. In the cone view the
+  cursor position plays no part in the dynamics, so the physical key drops it (two
+  states with the same extracted blocks, period and capacity used share their Q values)
+  and the position key is refused: it would forget everything that matters.
+
 - fit runs epsilon-greedy episodes until `transitions` real steps have been taken. Epsilon
   is recomputed at every transition with the schedule of the model's YAML
   (src/models/exploration.py): it starts at `epsilon` and reaches 0 when the budget runs out.
@@ -34,7 +42,7 @@ Planning subclasses (both require state: physical, since the position key is not
 
 from collections import Counter
 from collections.abc import Hashable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import math
 from pathlib import Path
 import random
@@ -46,7 +54,7 @@ from sklearn.utils.validation import check_is_fitted
 from configs import integer
 from src.data.dataset import Mine
 from src.data.instance import MineInstance
-from src.envs.mine_env import STOP, MineEnv, State
+from src.envs.mine_env import ACTION_SPACES, STOP, MineEnv, State
 from src.evaluation.metrics import Evaluation, Plan, checked_evaluation, same_value
 from src.evaluation.plots import plot_history
 from src.evaluation.reporter import write_json, write_plan_csv
@@ -67,6 +75,8 @@ class TabularParams:
     initial_q: value of a pair (state, action) never updated. zero: 0. shared_waste: the
     shared-waste potential of the state (src/training/potential.py), equivalent to
     potential-based reward shaping; STOP always starts at 0, its true value.
+    action_space: cursor (6-direction walk from the start block) or cone (free choice of any
+    cone, as DQN); cone requires state: physical.
     """
     state: str = "physical"
     alpha: float = 1.0
@@ -76,6 +86,7 @@ class TabularParams:
     transitions: int = 100_000
     policy_rollouts: int = 20
     initial_q: str = "zero"
+    action_space: str = "cursor"
 
     FIXED: ClassVar[tuple[str, ...]] = ("transitions", "policy_rollouts")  # budget and evaluation
     SMOKE: ClassVar[dict] = {"transitions": 500, "policy_rollouts": 2}
@@ -87,6 +98,11 @@ class TabularParams:
             raise ValueError(f"initial_q debe ser uno de {list(INITIAL_Q)}")
         if self.epsilon_schedule not in SCHEDULES:
             raise ValueError(f"epsilon_schedule debe ser uno de {sorted(SCHEDULES)}")
+        if self.action_space not in ACTION_SPACES:
+            raise ValueError(f"action_space debe ser uno de {list(ACTION_SPACES)}")
+        if self.action_space == "cone" and self.state != "physical":
+            raise ValueError("action_space: cone requiere state: physical (sin cursor, la clave position "
+                             "no recordaría nada del estado)")
         if not 0 < self.alpha <= 1:
             raise ValueError("alpha debe estar en (0, 1]")
         if not 0 <= self.gamma <= 1 or not 0 <= self.epsilon <= 1:
@@ -142,7 +158,8 @@ class TabularQ(MineEstimator):
     def fit(self, instance: MineInstance) -> "TabularQ":
         """Receives the instance only; a reference solution never reaches the model."""
         self._check_params()
-        env = MineEnv(instance.mine, instance.problem, instance.precedences, instance.environment)
+        env = MineEnv(instance.mine, instance.problem, instance.precedences, instance.environment,
+                      self.action_space)
         self._reset_learning()
         if self.initial_q == "shared_waste":
             self._potential = SharedWastePotential(env.blocks, env.cones, instance.problem.discount_rate)
@@ -278,6 +295,8 @@ class TabularQ(MineEstimator):
     def state_key(self, state: State) -> Hashable:
         if self.state == "position":
             return PositionKey(state.position, state.period, state.steps_left)
+        if self.action_space == "cone":
+            return replace(state, position=None)  # the last cone taken changes nothing ahead
         return state
 
     def value(self, state: State, action: str) -> float:

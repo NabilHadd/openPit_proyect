@@ -1,0 +1,55 @@
+# EXPERIMENTO action_space: cone — los 4 modelos eligen libremente cualquier cono (como DQN),
+# con el mismo presupuesto (20000 transiciones) y la misma exploración (epsilon 0.3 constante,
+# gamma 1.0), para compararlos con las mismas acciones. Única diferencia que queda: DQN hace
+# además sus warmup: 1000 primeras transiciones al azar antes de entrenar la red.
+#   python main.py experiments --config configs/cone/config.yml
+# Los YAML de los modelos son los de esta carpeta (configs/cone/<clave>.yml), no los de configs/.
+# Respecto de configs/ solo cambian, en los 3 tabulares, action_space: cone y transitions: 20000
+# (DQN ya los tenía), y name: cone en este archivo.
+
+# Configuración común a todos los modelos. Rutas relativas a la raíz del repositorio.
+# Los hiperparámetros de cada modelo viven en configs/cone/<clave>.yml, junto a este archivo.
+
+data: data/processed/data.csv          # CSV estándar de bloques (id,x,y,z,value[,tonnes])
+solution: data/processed/solution.csv  # plan de referencia (order,id,period); null = sin referencia
+output: artifacts                      # carpeta de resultados: <output>/train, <output>/experiments, <output>/evaluate-plan
+name: cone                             # se agrega al nombre de la carpeta de resultados
+seeds: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]  # 10 semillas, las mismas para los 4 modelos
+
+problem:                 # Variables del problema
+  periods: 2
+  discount_rate: 0.08     # tasa de descuento económica del VAN
+  capacity: 108         # capacidad máxima por período; null = sin límite
+  capacity_unit: blocks  # blocks | tonnes
+
+environment:             # Cómo MineEnv presenta el problema a los modelos que lo recorren
+  max_steps: 500         # pasos maximos de un episodio para evitar ciclos infinitos
+  horizon: external      # external: max_steps solo interrumpe, el agente no ve el reloj
+                         # finite: max_steps es regla de la tarea y los pasos restantes son parte del estado
+
+train: q_learning        # modelo del modo train (su YAML: configs/q_learning.yml)
+experiments: [q_learning, dyna_q, prioritized_sweeping, dqn]  # los 4 modelos, todos con action_space: cone
+                           # mismas seeds (un modelo determinista correría solo con la primera)
+
+tuning:                  # modo tuning por búsqueda aleatoria (aún no implementado); igual para todos los modelos
+  n_iter: 20             # configuraciones sorteadas desde las distribuciones del YAML del modelo
+  search_seed: 0         # semilla del sorteo: cada ejecución prueba las mismas configuraciones
+  seeds: [100, 101, 102, 103, 104]  # semillas de entrenamiento de cada configuración; no pueden repetir seeds:
+                                    # ajustar y comparar con las mismas semillas sesga la comparación
+
+
+
+
+#Breve explicacion de las diferencias entre external y finite
+
+#finite: los pasos restantes froman parte del estado. El agente ve en todo momento cuantos pasos quedan
+#external: el agente no conoce el limite de pasos, cuando llega al final, empieza un nuevo episodio
+#           considerando lo que se podría haber extraido potencialmente en las transiciones el utlimo bloque del episodio anterior
+
+
+# Conclusión: external representa de mejor manera la realidad puesto que los 500 pasos es una variable introducida solo para evitar ciclos,
+# no representa una limitante de la vida real.
+
+# Recordar:
+# Max_steps no es parte del problema, solo es una medida de seguridad para que el presupuesto de transitions no se acabe en un solo episodio.
+# Lo ideal sería que max_steps no interfiera en el entrenamiento. (en physical + external ningun episodio llega a los 500 steps, lo cual es el comportamiento esperado)

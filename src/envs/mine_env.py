@@ -9,11 +9,16 @@ Two ways to use it:
 - Pure simulator, for models that evaluate transitions from arbitrary states (search,
   model-based planning): initial_state(), actions(state) and transition(state, action)
   never change the environment; transition only counts its calls in `calls`.
-- Live episode, as a thin wrapper of the simulator: reset() and step(action) keep the
-  current state, the plan built so far, the actions taken and why the episode ended.
-- Cone view, for models that choose whole cones (DQN): cone_actions(state), extract(state,
+- Cone view, for models that choose whole cones: cone_actions(state), extract(state,
   block) and cone_step(state, action), pure as well, with no cursor and no step clock; they
   share the core of transition (reward, capacity, end).
+- Live episode, as a thin wrapper of the simulator: reset() and step(action) keep the
+  current state, the plan built so far, the actions taken and why the episode ended.
+
+`action_space` (constructor) picks the view of view_actions/view_step and of the live
+episode: "cursor" (default; actions/transition) or "cone" (cone_actions/cone_step). It is
+the `action_space` hyperparameter of every model, so the tabular models and DQN can each
+use either view.
 
 `calls` counts simulated transitions (transition, extract, cone_step, step included), not
 the calls to actions() or cone_actions(), which also cost time.
@@ -35,6 +40,7 @@ from src.training.rewards import extraction_reward
 START = "start"
 STOP = "stop"
 ADVANCE = "advance_period"
+ACTION_SPACES = ("cursor", "cone")  # cursor: 6-direction walk from the start block | cone: any cone
 DIRECTIONS = ("north", "south", "west", "east", "down", "up")
 OFFSETS = {"north": (-1, 0, 0), "south": (1, 0, 0), "west": (0, -1, 0),
            "east": (0, 1, 0), "down": (0, 0, -1), "up": (0, 0, 1)}  # standard data: higher z = shallower
@@ -64,7 +70,10 @@ class Step:
 
 class MineEnv:
     def __init__(self, mine: Mine, problem: ProblemParameters, precedences: Precedences,
-                 environment: EnvironmentParameters):
+                 environment: EnvironmentParameters, action_space: str = "cursor"):
+        if action_space not in ACTION_SPACES:
+            raise ValueError(f"action_space debe ser uno de {list(ACTION_SPACES)}")
+        self.action_space = action_space
         precedences.validate(mine)
         validate_capacity_data(mine, problem)
         self.mine, self.parameters, self.precedences, self.environment = mine, problem, precedences, environment
@@ -193,6 +202,16 @@ class MineEnv:
             return self._apply(state, action, state.position, tick=False)
         return self.extract(state, action)
 
+    # --- the chosen view (action_space) ---------------------------------------------------
+
+    def view_actions(self, state: State) -> tuple:
+        """Actions of state in the view of action_space: actions (cursor) or cone_actions (cone)."""
+        return self.actions(state) if self.action_space == "cursor" else self.cone_actions(state)
+
+    def view_step(self, state: State, action) -> Step:
+        """One action of view_actions(state): transition (cursor, trusted) or cone_step (cone, checked)."""
+        return self.transition(state, action) if self.action_space == "cursor" else self.cone_step(state, action)
+
     # --- live episode ---------------------------------------------------------------------
 
     def reset(self) -> State:
@@ -200,15 +219,20 @@ class MineEnv:
         self.plan = Plan()
         self.action_history = ()
         self.termination_reason = None
+        self._available = (None, ())
         return self.state
 
-    def available_actions(self) -> tuple[str, ...]:
-        return self.actions(self.state)
+    def available_actions(self) -> tuple:
+        """view_actions of the current state, computed once per state (step checks them too)."""
+        if self._available[0] is not self.state:
+            self._available = (self.state, self.view_actions(self.state))
+        return self._available[1]
 
-    def step(self, action: str) -> tuple[State, float, bool]:
-        if not isinstance(action, str) or action not in self.available_actions():
+    def step(self, action) -> tuple[State, float, bool]:
+        """action: a str of the cursor view, or a block id (int), ADVANCE or STOP in the cone view."""
+        if type(action) not in (str, int) or action not in self.available_actions():
             raise ValueError(f"Acción no disponible: {action!r}")
-        result = self.transition(self.state, action)
+        result = self.view_step(self.state, action)
         self.plan = Plan(self.plan.extractions + tuple(Extraction(i, result.state.period) for i in result.extracted))
         self.state = result.state
         self.action_history += (action,)
