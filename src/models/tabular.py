@@ -108,7 +108,7 @@ class PositionKey:
 class ObservedPlan:
     plan: Plan
     evaluation: Evaluation
-    episode: int
+    episode: int | None
     step: int        # step within its episode
 
 
@@ -146,10 +146,9 @@ class TabularQ(MineEstimator):
         self._reset_learning()
         if self.initial_q == "shared_waste":
             self._potential = SharedWastePotential(env.blocks, env.cones, instance.problem.discount_rate)
-        self._start_trace()
+        best = self._start_trace(instance, self._counters(0, env))
         visited, pairs = set(), Counter()
         history = []
-        best = None  # (npv, plan, episode, step)
         transitions = 0
         while transitions < self.transitions:
             episode = len(history)

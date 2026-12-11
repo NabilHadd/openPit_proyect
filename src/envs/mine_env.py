@@ -121,7 +121,7 @@ class MineEnv:
         if state.terminal:
             return ()
         if state.position is None:
-            return (START,)
+            return (START, STOP) if self.fits(state, self.new_blocks(state, self.start_id)) else (STOP,)
         actions = tuple(a for a in DIRECTIONS if (dest := self.destination(state, a)) is not None
                         and self.blocks[dest].reachable and self.fits(state, self.new_blocks(state, dest)))
         if state.period + 1 < self.parameters.periods:
@@ -200,8 +200,6 @@ class MineEnv:
         self.plan = Plan()
         self.action_history = ()
         self.termination_reason = None
-        if not self.fits(self.state, self.new_blocks(self.state, self.start_id)):
-            raise ValueError("El cono del bloque inicial no cabe en la capacidad de un período")
         return self.state
 
     def available_actions(self) -> tuple[str, ...]:

@@ -32,7 +32,7 @@ class TinyOracleResult:
 def enumerate_tiny(mine: Mine, rules: Precedences, environment: EnvironmentParameters) -> TinyOracleResult:
     """Enumerate closed subsets AND reachable spatial states.
 
-    The subset optimum need not be attainable from the forced start or within the
+    The subset optimum need not be attainable from the designated start or within the
     horizon. External mode enumerates stationary states without a countdown or
     collection cap. The action optimum is the target, not the subset bound.
     Only the one-period, uncapacitated, economically undiscounted case is supported.
@@ -72,10 +72,10 @@ def enumerate_tiny(mine: Mine, rules: Precedences, environment: EnvironmentParam
                             for a, (dx, dy, z) in offsets.items()
                             if (block.x + dx, block.y + dy, block.z + z) in positions
                             and blocks[positions[(block.x + dx, block.y + dy, block.z + z)]].reachable]
-            transitions += 1  # Stop is always available after the forced start.
-            total = fsum(blocks[i].value for i in taken)
-            if total > best:
-                best, best_actions, best_ids = total, route + ("stop",), tuple(sorted(taken))
+        transitions += 1
+        total = fsum(blocks[i].value for i in taken)
+        if total > best:
+            best, best_actions, best_ids = total, route + ("stop",), tuple(sorted(taken))
         for action, destination in destinations:
             transitions += 1
             closure, pending = set(taken), [destination]

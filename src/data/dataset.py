@@ -172,8 +172,6 @@ def load_solution(path: Path, mine: Mine) -> Solution:
             period=parse_integer(row["period"], f"period fila {row_number}"),
             order=parse_integer(order, f"order fila {row_number}") if order else None,
         ))
-    if not entries:
-        raise ValueError(f"{path.name}: la solución no contiene bloques")
     ids = [entry.block_id for entry in entries]
     if len(set(ids)) != len(ids):
         raise ValueError(f"{path.name}: bloques repetidos en la solución")
@@ -183,7 +181,9 @@ def load_solution(path: Path, mine: Mine) -> Solution:
     if any(entry.period < 0 for entry in entries):
         raise ValueError(f"{path.name}: period debe ser >= 0")
     orders = [entry.order for entry in entries]
-    if all(order is None for order in orders):
+    if not entries:
+        ordered = True
+    elif all(order is None for order in orders):
         ordered = False
     elif sorted(orders, key=lambda o: (o is None, o)) == list(range(1, len(entries) + 1)):
         ordered = True

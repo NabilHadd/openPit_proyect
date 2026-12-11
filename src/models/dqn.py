@@ -236,8 +236,8 @@ class DQNEstimator(MineEstimator):
         self._fitted = False
         self.n_updates_ = 0
         replay = deque(maxlen=self.replay_size)  # (features of the action, scaled reward, next features | None)
-        self._start_trace()
-        history, best, transitions = [], None, 0
+        best = self._start_trace(instance, self._counters(0, env))
+        history, transitions = [], 0
         while transitions < self.transitions:
             episode = len(history)
             state = env.initial_state()
@@ -287,9 +287,6 @@ class DQNEstimator(MineEstimator):
             if not same_value(total, final.npv):
                 raise RuntimeError("Las recompensas del episodio no coinciden con el VAN de su plan")
             history.append(EpisodeRecord(episode, steps, final.npv, end))
-        if best is None:  # no extraction at all: the empty plan
-            best = 0.0, Plan(), 0, 0
-            self._offer(self._counters(transitions, env), 0.0)
         best_evaluation = checked_evaluation(instance, best[1])
         if not same_value(best_evaluation.npv, best[0]):
             raise RuntimeError("El mejor plan observado no coincide con su VAN verificado")

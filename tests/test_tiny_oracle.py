@@ -31,8 +31,9 @@ class TinyOracleTests(unittest.TestCase):
         self.assertEqual((short.optimum, short.closed_subset_optimum), (5, 15))
         mine = Mine((Block(1, 0, 0, 3, -2),))
         rules = Precedences({1: ()}, "explicit", "test")
-        forced = enumerate_tiny(mine, rules, EnvironmentParameters(2, "finite"))
-        self.assertEqual((forced.optimum, forced.closed_subset_optimum), (-2, 0))
+        optional_start = enumerate_tiny(mine, rules, EnvironmentParameters(2, "finite"))
+        self.assertEqual((optional_start.optimum, optional_start.closed_subset_optimum), (0, 0))
+        self.assertEqual(optional_start.actions, ("stop",))
 
     def test_external_collection_cap_does_not_limit_the_task_optimum(self):
         mine, rules = tiny_mine()

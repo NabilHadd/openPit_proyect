@@ -20,7 +20,7 @@ def layered(problem=ProblemParameters(), max_steps=20, horizon="finite"):
 class EnvironmentTests(unittest.TestCase):
     def test_start_reward_and_surface_tie(self):
         env = layered()
-        self.assertEqual(env.available_actions(), (START,))
+        self.assertEqual(env.available_actions(), (START, STOP))
         state, reward, done = env.step(START)
         self.assertEqual((state.position, reward, done), (1, 5, False))
         with self.assertRaises(ValueError):
@@ -28,6 +28,12 @@ class EnvironmentTests(unittest.TestCase):
         tied = MineEnv(Mine((Block(9, 0, 0, 1, 7), Block(2, 1, 0, 1, 7))),
                        ProblemParameters(), Precedences({9: (), 2: ()}), EnvironmentParameters())
         self.assertEqual(tied.start_id, 2)
+
+    def test_stop_is_available_when_the_initial_cone_exceeds_capacity(self):
+        env = layered(ProblemParameters(capacity=1, capacity_unit="tonnes"))
+        self.assertEqual(env.available_actions(), (STOP,))
+        _, reward, done = env.step(STOP)
+        self.assertEqual((reward, done, env.plan), (0, True, Plan()))
 
     def test_cones_revisits_and_six_directions_always(self):
         env = layered()

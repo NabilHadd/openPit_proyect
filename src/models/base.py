@@ -14,8 +14,8 @@ Rules every model follows (scikit-learn conventions):
 Cost of training, the same way for every model, so they can be compared:
 - `counters_`: dict name -> int of what fit spent (e.g. transitions, simulator_calls,
   updates). `cost_unit` (class attribute) names the counter the model's budget is measured in.
-- `trace_`: tuple of (counters, npv), one entry each time the best plan found so far
-  improved, with a copy of every counter at that moment. Its last npv is the score. The
+- `trace_`: tuple of (counters, npv), starting at the verified empty plan for models
+  using `_start_trace`, followed by each improvement with a copy of its counters. Its last npv is the score. The
   runner reads it after training to report when the best plan (or the reference) was first
   reached, in cost_unit, and keeps the other counters available.
 
@@ -97,8 +97,13 @@ class MineEstimator(BaseEstimator, ABC):
             raise ValueError(f"{type(self).__name__} entrega el plan encontrado al entrenar: "
                              "predict requiere la misma instancia que fit")
 
-    def _start_trace(self):
+    def _start_trace(self, instance: MineInstance, counters: dict[str, int]) -> tuple[float, Plan, int | None, int]:
+        """Start at the verified empty plan, before any training interaction."""
+        plan = Plan()
+        evaluation = checked_evaluation(instance, plan)
         self._trace = []
+        self._offer(counters, evaluation.npv)
+        return evaluation.npv, plan, None, 0
 
     def _offer(self, counters: dict[str, int], npv: float) -> bool:
         """Record a new best VAN with a copy of the counters at that moment; returns whether

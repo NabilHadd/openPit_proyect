@@ -3,6 +3,7 @@ models, and DQN (src/models/dqn.py)."""
 
 from dataclasses import replace
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -14,7 +15,38 @@ from src.envs.mine_env import ADVANCE, STOP, MineEnv
 from src.evaluation.tiny_oracle import enumerate_tiny, tiny_mine
 from src.models.dqn import ConeFeatures, DQNEstimator, DQNParams
 from src.models.q_learning import QLearningEstimator
+from src.models.register import spec
 from src.training.potential import SharedWastePotential
+
+
+class EmptyPlanTests(unittest.TestCase):
+    def test_negative_exploration_keeps_the_verified_empty_plan(self):
+        instance = MineInstance(Mine((Block(1, 0, 0, 1, -4),)), Precedences({1: ()}))
+        for key in ("q_learning", "dyna_q", "prioritized_sweeping", "dqn"):
+            with self.subTest(model=key):
+                model = spec(key).estimator(transitions=1, policy_rollouts=1, epsilon=1).fit(instance)
+                self.assertEqual(model.history_[0].npv, -4)
+                self.assertEqual(model.predict(instance).extractions, ())
+                self.assertEqual(model.trace_[0][0]["transitions"], 0)
+                self.assertEqual(model.score(instance), 0)
+
+    def test_dqn_can_continue_after_a_loss_and_find_a_positive_plan(self):
+        mine = Mine((Block(1, 0, 0, 1, -4), Block(2, 1, 0, 1, 10)))
+        instance = MineInstance(mine, Precedences({1: (), 2: ()}))
+        with patch("random.Random.randrange", return_value=0):
+            model = DQNEstimator(transitions=2, policy_rollouts=1, epsilon=1).fit(instance)
+        self.assertEqual([value for _, value in model.trace_], [0, 6])
+        self.assertEqual([entry.block_id for entry in model.predict(instance).extractions], [1, 2])
+        self.assertTrue(model.best_observed_.evaluation.feasible)
+
+    def test_dqn_reports_negative_policy_independently(self):
+        instance = MineInstance(Mine((Block(1, 0, 0, 1, -4),)), Precedences({1: ()}))
+        with patch.object(DQNEstimator, "_greedy", return_value=0):
+            model = DQNEstimator(transitions=1, policy_rollouts=1).fit(instance)
+        self.assertEqual(model.score(instance), 0)
+        self.assertEqual(model.policy_[0].evaluation.npv, -4)
+        self.assertEqual(model.policy_[0].plan.extractions[0].block_id, 1)
+        self.assertTrue(model.policy_[0].evaluation.feasible)
 
 
 def valley_mine() -> tuple[Mine, Precedences]:

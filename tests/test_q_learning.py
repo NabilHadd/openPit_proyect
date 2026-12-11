@@ -59,6 +59,9 @@ class QLearningTests(unittest.TestCase):
         mine, rules = tiny_mine()
 
         class Primed(QLearningEstimator):
+            def select_action(self, state, actions, epsilon):
+                return "start"
+
             def update(self, state, action, reward, following, actions, terminal):
                 self.q_[self.state_key(following), "stop"] = 7
                 return super().update(state, action, reward, following, actions, terminal)
@@ -75,7 +78,8 @@ class QLearningTests(unittest.TestCase):
 
     def test_external_cap_interrupts_episodes(self):
         mine, rules = tiny_mine()
-        model = fit(mine, rules, transitions=3, policy_rollouts=1, environment=EnvironmentParameters(1, "external"))
+        model = fit(mine, rules, transitions=3, policy_rollouts=1, epsilon=1,
+                    environment=EnvironmentParameters(1, "external"))
         self.assertEqual([e.end for e in model.history_], ["episode_cap", "episode_cap", "budget"])
         self.assertEqual(model.policy_[0].end, "episode_cap")
 

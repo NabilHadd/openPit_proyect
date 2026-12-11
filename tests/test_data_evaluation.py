@@ -92,11 +92,13 @@ class DataTests(unittest.TestCase):
             self.assertEqual(solution.ids, (10, 20))
             self.assertEqual(solution.data_sha256, file_hash(path))
             for body, message in ((",99,0", "no existen"), (",10,0\n,10,0", "repetidos"), ("1,10,0\n,20,0", "order"),
-                                  ("1,10,0\n3,20,0", "order"), (",10,-1", "period"), ("", "no contiene")):
+                                  ("1,10,0\n3,20,0", "order"), (",10,-1", "period")):
                 with self.subTest(body=body):
                     path.write_text("order,id,period\n" + body + "\n")
                     with self.assertRaisesRegex(ValueError, message):
                         load_solution(path, mine)
+            path.write_text("order,id,period\n")
+            self.assertEqual(load_solution(path, mine).ids, ())
 
     def test_examples_are_valid_and_solution_is_optimal(self):
         examples = PROJECT_ROOT / "data" / "processed"
