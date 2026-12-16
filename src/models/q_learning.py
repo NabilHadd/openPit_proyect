@@ -23,7 +23,7 @@ class QLearningEstimator(TabularQ):
 
     def __init__(self, state="physical", alpha=1.0, gamma=1.0, epsilon=0.3, epsilon_schedule="constant",
                  transitions=100_000, policy_rollouts=20, initial_q="zero",
-                 action_space="cursor", random_state=0):
+                 action_space="cursor", random_state=0, stop_on_tie=False, exploration="uniform"):
         self.state = state
         self.alpha = alpha
         self.gamma = gamma
@@ -34,3 +34,5 @@ class QLearningEstimator(TabularQ):
         self.initial_q = initial_q
         self.action_space = action_space
         self.random_state = random_state
+        self.stop_on_tie = stop_on_tie
+        self.exploration = exploration

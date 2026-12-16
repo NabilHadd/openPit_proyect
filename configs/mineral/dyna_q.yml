@@ -1,0 +1,13 @@
+params:
+  state: physical
+  alpha: 1.0
+  gamma: 1.0
+  epsilon: 0.3
+  epsilon_schedule: constant
+  transitions: 20000
+  policy_rollouts: 20
+  initial_q: action_potential
+  action_space: mineral
+  planning_steps: 10
+  stop_on_tie: true
+  exploration: economic

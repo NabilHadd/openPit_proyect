@@ -45,7 +45,7 @@ class DynaQEstimator(TabularQ):
 
     def __init__(self, state="physical", alpha=1.0, gamma=1.0, epsilon=0.3, epsilon_schedule="constant",
                  transitions=100_000, policy_rollouts=20, planning_steps=10, initial_q="zero",
-                 action_space="cursor", random_state=0):
+                 action_space="cursor", random_state=0, stop_on_tie=False, exploration="uniform"):
         self.state = state
         self.alpha = alpha
         self.gamma = gamma
@@ -57,6 +57,8 @@ class DynaQEstimator(TabularQ):
         self.action_space = action_space
         self.planning_steps = planning_steps
         self.random_state = random_state
+        self.stop_on_tie = stop_on_tie
+        self.exploration = exploration
 
     def _reset_learning(self):
         super()._reset_learning()

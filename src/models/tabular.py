@@ -59,10 +59,11 @@ from src.evaluation.metrics import Evaluation, Plan, checked_evaluation, same_va
 from src.evaluation.reporter import write_json
 from src.models.base import MineEstimator
 from src.models.exploration import SCHEDULES, epsilon_at
-from src.training.monitor import PolicyMonitor
+from src.training.cone_economics import ConeEconomics
+from src.training.monitor import PolicyMonitor, PolicyPrefix
 from src.training.potential import SharedWastePotential
 
-INITIAL_Q = ("zero", "shared_waste")
+INITIAL_Q = ("zero", "shared_waste", "action_potential")
 
 
 @dataclass(frozen=True)
@@ -75,8 +76,8 @@ class TabularParams:
     initial_q: value of a pair (state, action) never updated. zero: 0. shared_waste: the
     shared-waste potential of the state (src/training/potential.py), equivalent to
     potential-based reward shaping; STOP always starts at 0, its true value.
-    action_space: cursor (6-direction walk from the start block) or cone (free choice of any
-    cone, as DQN); cone requires state: physical.
+    action_potential: immediate reward plus discounted potential of the successor.
+    Both cone spaces require physical state. mineral only targets positive blocks.
     """
     state: str = "physical"
     alpha: float = 1.0
@@ -88,20 +89,31 @@ class TabularParams:
     initial_q: str = "zero"
     action_space: str = "cursor"
 
-    FIXED: ClassVar[tuple[str, ...]] = ("transitions", "policy_rollouts")  # budget and evaluation
+    stop_on_tie: bool = False
+    exploration: str = "uniform"
+
+    FIXED: ClassVar[tuple[str, ...]] = ("transitions", "policy_rollouts", "stop_on_tie")  # budget and evaluation
     SMOKE: ClassVar[dict] = {"transitions": 500, "policy_rollouts": 2}
 
     def __post_init__(self):
         if self.state not in {"physical", "position"}:
             raise ValueError("state debe ser physical o position")
+        if self.initial_q == "action_potential" and self.action_space == "cursor":
+            raise ValueError("initial_q: action_potential requiere cone o mineral")
         if self.initial_q not in INITIAL_Q:
             raise ValueError(f"initial_q debe ser uno de {list(INITIAL_Q)}")
+        if type(self.stop_on_tie) is not bool:
+            raise ValueError("stop_on_tie debe ser booleano")
+        if self.exploration not in ("uniform", "economic"):
+            raise ValueError("exploration debe ser uniform o economic")
+        if self.exploration == "economic" and self.action_space == "cursor":
+            raise ValueError("exploration: economic requiere cone o mineral")
         if self.epsilon_schedule not in SCHEDULES:
             raise ValueError(f"epsilon_schedule debe ser uno de {sorted(SCHEDULES)}")
         if self.action_space not in ACTION_SPACES:
             raise ValueError(f"action_space debe ser uno de {list(ACTION_SPACES)}")
-        if self.action_space == "cone" and self.state != "physical":
-            raise ValueError("action_space: cone requiere state: physical (sin cursor, la clave position "
+        if self.action_space != "cursor" and self.state != "physical":
+            raise ValueError("action_space: cone o mineral requiere state: physical (sin cursor, la clave position "
                              "no recordaría nada del estado)")
         if not 0 < self.alpha <= 1:
             raise ValueError("alpha debe estar en (0, 1]")
@@ -146,6 +158,8 @@ class PolicyRollout:
     tie_decisions: int
     all_zero_decisions: int
     unseen_state_decisions: int
+    protected_plan: Plan
+    protected_evaluation: Evaluation
 
 
 class TabularQ(MineEstimator):
@@ -161,8 +175,9 @@ class TabularQ(MineEstimator):
         env = MineEnv(instance.mine, instance.problem, instance.precedences, instance.environment,
                       self.action_space)
         self._reset_learning()
-        if self.initial_q == "shared_waste":
+        if self.initial_q != "zero" or self.exploration == "economic":
             self._potential = SharedWastePotential(env.blocks, env.cones, instance.problem.discount_rate)
+            self._economics = ConeEconomics(env, self._potential)
         self.monitor_ = PolicyMonitor(instance, self.action_space, self.transitions)
         best = self._start_trace(instance, self._counters(0, env))
         visited, pairs = set(), Counter()
@@ -240,7 +255,8 @@ class TabularQ(MineEstimator):
             "best_checkpoint": self.monitor_.best,
             "best_observed": {"npv": best.evaluation.npv, "episode": best.episode, "step": best.step,
                               "blocks": len(best.plan.extractions)},
-            "policy": {"rollouts": len(values), "npv_mean": mean(values), "npv_min": min(values),
+            "policy": {"protected_npv_mean": mean(r.protected_evaluation.npv for r in self.policy_),
+                       "rollouts": len(values), "npv_mean": mean(values), "npv_min": min(values),
                        "npv_max": max(values),
                        "tie_decisions": sum(r.tie_decisions for r in self.policy_) / decisions,
                        "all_zero_decisions": sum(r.all_zero_decisions for r in self.policy_) / decisions,
@@ -290,12 +306,13 @@ class TabularQ(MineEstimator):
         self.rng_ = random.Random(self.random_state)
         self.q_: dict[tuple[Hashable, str], float] = {}
         self.n_updates_ = 0
-        self._potential = None  # set by fit when initial_q is shared_waste
+        self._potential = None
+        self._economics = None
 
     def state_key(self, state: State) -> Hashable:
         if self.state == "position":
             return PositionKey(state.position, state.period, state.steps_left)
-        if self.action_space == "cone":
+        if self.action_space != "cursor":
             return replace(state, position=None)  # the last cone taken changes nothing ahead
         return state
 
@@ -304,8 +321,10 @@ class TabularQ(MineEstimator):
         q = self.q_.get((self.state_key(state), action))
         if q is not None:
             return q
-        if self._potential is None or action == STOP:
+        if self.initial_q == "zero" or action == STOP:
             return 0.0
+        if self.initial_q == "action_potential":
+            return self._economics.initial_value(state, action, self.gamma)
         return self._potential(state)
 
     def best_actions(self, state: State, actions: tuple[str, ...]) -> tuple[str, ...]:
@@ -327,6 +346,8 @@ class TabularQ(MineEstimator):
             raise ValueError("No hay acciones disponibles")
         if self.rng_.random() < epsilon:
             moves = tuple(a for a in actions if a != STOP)
+            if moves and self.exploration == "economic":
+                return self._economics.explore(state, moves, self.rng_)
             return self.rng_.choice(moves or actions)
         return self.rng_.choice(self.best_actions(state, actions))
 
@@ -355,6 +376,7 @@ class TabularQ(MineEstimator):
         return updated
 
     def _policy_rollout(self, env: MineEnv, instance: MineInstance, visited: set, rollout: int) -> PolicyRollout:
+        prefix = PolicyPrefix(env)
         rng = random.Random(f"{self.random_state}:policy:{rollout}")  # never touches the training RNG
         state = env.reset()
         steps = ties = zeros = unseen = 0
@@ -364,10 +386,13 @@ class TabularQ(MineEstimator):
             ties += len(best) > 1
             zeros += all(self.value(state, a) == 0 for a in actions)
             unseen += self.state_key(state) not in visited
-            state, _, _ = env.step(rng.choice(best))
+            action = STOP if self.stop_on_tie and STOP in best else rng.choice(best)
+            state, _, _ = env.step(action)
+            prefix.observe(env.plan.extractions)
             steps += 1
         end = env.termination_reason if state.terminal else "episode_cap"
-        return PolicyRollout(rollout, env.plan, checked_evaluation(instance, env.plan), steps, end, ties, zeros, unseen)
+        return PolicyRollout(rollout, env.plan, checked_evaluation(instance, env.plan), steps, end, ties, zeros, unseen,
+                             *prefix.result(instance, env.plan))
 
 
 def q_bound_violations(model: TabularQ, mine: Mine) -> list[dict]:

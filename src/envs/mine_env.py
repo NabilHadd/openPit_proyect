@@ -16,7 +16,7 @@ Two ways to use it:
   current state, the plan built so far, the actions taken and why the episode ended.
 
 `action_space` (constructor) picks the view of view_actions/view_step and of the live
-episode: "cursor" (default; actions/transition) or "cone" (cone_actions/cone_step). It is
+episode: "cursor" (default), "cone" or "mineral" (cones with positive targets). It is
 the `action_space` hyperparameter of every model, so the tabular models and DQN can each
 use either view.
 
@@ -40,7 +40,7 @@ from src.training.rewards import extraction_reward
 START = "start"
 STOP = "stop"
 ADVANCE = "advance_period"
-ACTION_SPACES = ("cursor", "cone")  # cursor: 6-direction walk from the start block | cone: any cone
+ACTION_SPACES = ("cursor", "cone", "mineral")
 DIRECTIONS = ("north", "south", "west", "east", "down", "up")
 OFFSETS = {"north": (-1, 0, 0), "south": (1, 0, 0), "west": (0, -1, 0),
            "east": (0, 1, 0), "down": (0, 0, -1), "up": (0, 0, 1)}  # standard data: higher z = shallower
@@ -149,6 +149,14 @@ class MineEnv:
         ADVANCE or STOP), with discounted reward, capacity used and the end of the episode.
         tick: whether the step clock runs (cursor view only)."""
         self.calls += 1
+        return self._outcome(state, action, position, tick=tick)
+
+    def preview_cone(self, state: State, action: int | str) -> Step:
+        """Score an already legal cone action without executing a simulator step."""
+        position = state.position if action in (ADVANCE, STOP) else action
+        return self._outcome(state, action, position, tick=False)
+
+    def _outcome(self, state: State, action: int | str, position: int | None, *, tick: bool) -> Step:
         used, period = state.used, state.period
         new_blocks, reward = (), 0.0
         reason = STOP if action == STOP else None
@@ -171,13 +179,18 @@ class MineEnv:
 
     # --- cone view (search) ---------------------------------------------------------------
 
+    def eligible_target(self, block: int) -> bool:
+        """Mineral mode restricts targets only. All predecessors remain mandatory."""
+        candidate = self.blocks[block]
+        return candidate.reachable and (self.action_space != "mineral" or candidate.value > 0)
+
     def cone_actions(self, state: State) -> tuple[int | str, ...]:
         """Cone view, for models that choose whole cones: every reachable pending block whose pending cone
         fits the capacity left (in the global valid order), then ADVANCE and STOP. There is
         no cursor and no forced start: any cone can be the first one."""
         if state.terminal:
             return ()
-        blocks = tuple(b for b in self.order if self.blocks[b].reachable and b not in state.extracted
+        blocks = tuple(b for b in self.order if self.eligible_target(b) and b not in state.extracted
                        and self.fits(state, self.new_blocks(state, b)))
         tail = (ADVANCE,) if state.period + 1 < self.parameters.periods else ()
         return blocks + tail + (STOP,)
@@ -188,7 +201,7 @@ class MineEnv:
         ends are STOP and all_extracted. position becomes block."""
         if state.terminal:
             raise ValueError("El estado es terminal")
-        if block not in self.blocks or not self.blocks[block].reachable or block in state.extracted:
+        if block not in self.blocks or not self.eligible_target(block) or block in state.extracted:
             raise ValueError(f"Bloque no extraíble: {block!r}")
         if not self.fits(state, self.new_blocks(state, block)):
             raise ValueError(f"El cono pendiente de {block} no cabe en la capacidad del período")

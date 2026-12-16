@@ -6,6 +6,10 @@ El punto de partida es el commit `86796b0`. Este documento explica qué cambió 
 
 ## Resumen para el equipo
 
+**Actualización con diez semillas.** La [investigación puntual V1–V6](#investigacion-v) encontró que una búsqueda uniforme entre objetivos minerales ya entrega 655.005 de VAN medio sin aprender. Q-learning alcanzó 692.813 y Prioritized Sweeping obtuvo la política final más rentable en el caso de 108 bloques por período. Al reducir la capacidad a 65, todas las políticas tuvieron pérdidas en promedio.
+
+Los resultados originales corresponden a la etapa cerrada en `c1dfc1a`. El [piloto posterior con objetivos minerales](#piloto-mineral) incluye los cinco cambios experimentales y un control con el mismo presupuesto.
+
 | Pregunta | Resultado | Implicación |
 |---|---|---|
 | ¿Era correcto el VAN de 705.437 del cliente? | El optimizador certificó **705.436,52** con brecha cero. | Podemos medir cuánto pierde cada plan respecto del óptimo para esta instancia. |
@@ -38,8 +42,11 @@ Cada identificador enlaza con su fundamento y la evidencia disponible. **Ejecuta
 | [P2.4](#p2-4) | Estéril y mineral desbloqueado | Distinguir los costos que abren acceso al mineral. | Implementado |
 | [P2.5](#p2-5) | Capacidad y costo de oportunidad | Representar el valor que puede perderse al diferir una extracción. | Implementado |
 | [P3.1](#p3-1) | Certificación mediante MILP | Determinar si el plan del cliente alcanza el óptimo. | Certificado |
-
-La numeración conserva los identificadores del proyecto. **P1.7 quedó fuera de la implementación**. Los recorridos de la política se siguen informando con sus pérdidas originales. El plan cero protege la entrega.
+| [P1.7-B](#p1-7-b) | Mejor prefijo rentable | Conservar el máximo de cada recorrido y medir también su cierre real. | Experimental |
+| [T1](#t1) | Objetivos minerales | Reducir las acciones sin omitir predecesores. | Experimental |
+| [T2](#t2) | Prioridad de STOP | Evitar extracciones sin ventaja estimada al evaluar. | Experimental |
+| [T3](#t3) | Exploración económica | Orientar una parte de la exploración hacia conos complementarios. | Experimental |
+| [T5](#t5) | Q inicial por acción | Distinguir costos y oportunidades desde la primera visita. | Experimental |
 
 Al final de cada apartado se incluye una conclusión breve que resume el resultado y su alcance.
 
@@ -429,6 +436,7 @@ El certificado cubre el problema económico definido por los datos y restriccion
 | `report.json` | `delivered.periods` y `diagnostics.policy.best_periods` explican la distribución económica. `runtime.dependencies` registra versiones. En redes, `diagnostics.training.target_syncs` identifica cada copia. |
 | `best_observed.csv` | Plan entregado, incluido el vacío si no se observó una mejora. |
 | `policy_best.csv` | Mejor recorrido de la política final. Puede tener pérdidas si todos los recorridos fueron negativos. |
+| `policy_protected_best.csv` | Mejor prefijo entre los recorridos finales de la semilla. Puede estar vacío. |
 | `training.json` | `trace` contiene las mejoras, `episodes` los cierres y `policy_rollouts` los recorridos finales. `policy_evaluations` incluye VAN, pérdidas, valor Q medio y error temporal absoluto medio. |
 | `training.svg` | Compara cierres de episodio, mejor plan acumulado y media de la política sobre el eje de transiciones. |
 | `checkpoint.json` | Pesos o tabla de la primera evaluación con la mayor media. Permite recuperar la política para inferencia. No guarda el optimizador ni la memoria de entrenamiento. |
@@ -486,3 +494,203 @@ Los reportes locales utilizados están bajo `artifacts/reports/` y Git los ignor
 
 **Código de referencia**
  [entorno](../src/envs/mine_env.py), [verificación del VAN](../src/evaluation/metrics.py), [tabulares](../src/models/tabular.py), [Dyna-Q](../src/models/dyna_q.py), [Prioritized Sweeping](../src/models/prioritized_sweeping.py), [DQN](../src/models/dqn.py), [Double DQN](../src/models/double_dqn.py), [monitor de políticas](../src/training/monitor.py) y [MILP](../src/evaluation/milp.py).
+
+<a id="piloto-mineral"></a>
+
+## Experimentos posteriores a `c1dfc1a` con objetivos minerales
+
+**Los tres tabulares encontraron planes rentables en el piloto.** Dyna-Q y Prioritized Sweeping alcanzaron el VAN certificado, pero solo el segundo terminó con una política rentable de los dos. Esto distingue la capacidad de encontrar un plan durante el entrenamiento de la capacidad de reproducirlo después.
+
+Se ejecutaron los cinco modelos con la semilla 0, 1.500 transiciones y 20 recorridos por evaluación. El control usa [cone](../configs/cone/config.yml) y la variante usa [mineral](../configs/mineral/config.yml). Ambas redes mantienen 17 atributos y 1.000 transiciones de calentamiento. Las cifras son VAN redondeados. Las columnas de política son medias de los recorridos finales.
+
+| Modelo | Entrega control | Entrega experimental | Política control | Política experimental | Prefijo experimental |
+|---|---:|---:|---:|---:|---:|
+| Q-learning | 0 | 677.621 | −13.156.305 | 664.524 | 664.524 |
+| Dyna-Q | 0 | **705.437** | −13.156.305 | −457.432 | 0 |
+| Prioritized Sweeping | 0 | **705.437** | −13.156.305 | 664.524 | 664.524 |
+| DQN | 0 | 669.523 | −8.766.878 | −1.719.641 | 0 |
+| Double DQN | 0 | 669.523 | −7.969.889 | −1.154.804 | 0 |
+
+El prefijo protegido del control fue cero en los cinco modelos. Ninguna política final experimental reprodujo el óptimo. Una semilla y 20 recorridos de la misma política no equivalen a 20 entrenamientos independientes. Esta comparación combina varios cambios y no permite atribuir la mejora a uno solo.
+
+### Comparación individual en Q-learning
+
+Se repitió el piloto con el mismo presupuesto y semilla. Cada fila indica todas las opciones activas. P1.7-B se mide en paralelo en todas las filas.
+
+| Opciones | Entrega | Política completa | Prefijo protegido |
+|---|---:|---:|---:|
+| Control con conos | 0 | −13.156.305 | 0 |
+| T1 | 626.439 | −1.685.515 | 0 |
+| T1 + T2 | 626.439 | 0 | 0 |
+| T1 + T2 + T3 | 669.523 | 0 | 0 |
+| T1 + T2 + T5 | **681.319** | −1.397.627 | 0 |
+| T1 + T2 + T3 + T5 | 677.621 | **664.524** | **664.524** |
+
+<a id="p1-7-b"></a>
+
+### P1.7-B · Mejor prefijo rentable durante la evaluación
+
+Antes, el entrenamiento guardaba su mejor plan parcial y la evaluación conservaba únicamente el cierre. Ahora el [monitor](../src/training/monitor.py) conserva también, para cada recorrido, el prefijo de mayor VAN entre el plan vacío y todas las decisiones completas. Cada corte respeta el cono íntegro y el verificador independiente comprueba su factibilidad.
+
+**VAN protegido = máximo de VAN₀, …, VANₜ**, donde VAN₀ es cero y T es el final del recorrido. Si dos prefijos empatan se conserva el primero. En el ejemplo hipotético de un recorrido que sube a 633.309, baja a 410.000 y cierra en −2.500.000, se guardan el plan que alcanzó 633.309 y el cierre de −2.500.000. Las pérdidas iniciales no interrumpen el recorrido.
+
+En `training.json`, cada recorrido final conserva `plan`, `evaluation`, `protected_plan` y `protected_evaluation`. Cada evaluación periódica incluye `protected_npv_mean`. En `summary.csv`, `policy_protected_mean` promedia los máximos individuales, mientras que `policy_final_mean` promedia los cierres. El archivo `policy_protected_best.csv` guarda el mejor de esos prefijos finales por semilla. En `report.json`, `diagnostics.policy.protected_best_periods` detalla sus períodos.
+
+**Conclusión P1.7-B.** El VAN protegido siempre iguala o supera tanto cero como el cierre de esa trayectoria. La protección sirve para seleccionar un plan antes de ejecutarlo. La evaluación completa sigue determinando el mejor checkpoint y muestra lo que ocurriría sin poder deshacer extracciones. Las recompensas y la entrega de `predict()` mantienen su definición original.
+
+<a id="t1"></a>
+
+### T1 · Espacio de objetivos minerales
+
+Con `action_space: mineral`, los cinco modelos solo pueden apuntar a bloques alcanzables pendientes de valor positivo cuyo cono pendiente quepa en el período. El [entorno](../src/envs/mine_env.py) extrae todos sus predecesores necesarios, incluidos los de valor negativo. Se mantienen el avance de período y STOP. Las redes filtran las mismas acciones antes de elegir y calcular el valor futuro. Los tabulares requieren `state: physical`.
+
+El conteo inicial confirmado pasó de 212 a 43 extracciones posibles (−79,72 %). En la enumeración previa de tres extracciones entre períodos, el espacio pasó de 15.386.333 a 123.488 secuencias y conservó las ocho rentables. El piloto volvió a demostrar que el óptimo es alcanzable en esta instancia mediante objetivos minerales.
+
+**Conclusión T1.** Solo con T1, Q-learning encontró un plan de 626.439 aunque su política siguió perdiendo dinero. En otra mina podría convenir anticipar estéril para liberar capacidad futura. Por eso se conserva `cone` como control y se ejecutan ambos espacios por separado.
+
+<a id="t2"></a>
+
+### T2 · STOP prioritario en evaluación
+
+Con `stop_on_tie: true`, los cinco modelos eligen STOP si ninguna otra acción supera su valor conocido de cero. Si existe una ventaja positiva, eligen la mejor acción y sortean los empates entre máximos positivos. La regla se aplica en evaluaciones periódicas y finales. El entrenamiento mantiene su desempate original y la exploración sigue habilitada.
+
+**Conclusión T2.** Frente a T1 solo, la media de Q-learning pasó de −1.685.515 a cero y la entrega se mantuvo en 626.439. Evitar una pérdida por empate puede significar abstenerse. Tampoco protege de acciones sobrevaloradas con Q positiva.
+
+<a id="t3"></a>
+
+### T3 · Exploración económicamente informada
+
+Con `exploration: economic`, cuando corresponde explorar, la [heurística](../src/training/cone_economics.py) elige con probabilidad ½ una acción uniforme entre las disponibles salvo STOP, incluido avanzar. La otra mitad elige un objetivo que maximice **[r(s,a) + Φ(s′) − Φ(s)] / capacidad consumida** y sortea empates. Si solo se puede avanzar, avanza. Esto también se aplica al calentamiento de las redes. La proporción 50/50 es una elección experimental.
+
+La recompensa recoge el VAN inmediato del cono. El cambio del [potencial](../src/training/potential.py) estima cómo retirar estéril compartido abarata el acceso al mineral restante. Así se valora indirectamente la complementariedad entre conos sin enumerar pares ni conocer el plan del cliente. Se divide por bloques o toneladas consumidas y, sin límite de capacidad, por bloques extraídos. La heurística añade cálculo por candidato fuera del presupuesto de transiciones ejecutadas.
+
+**Conclusión T3.** Al agregar T3 a T1 + T2, la entrega de Q-learning aumentó de 626.439 a 669.523 y la política se mantuvo en cero. En esta ejecución mejoró la búsqueda de planes. Su efecto sobre el aprendizaje depende también de la inicialización.
+
+<a id="t5"></a>
+
+### T5 · Inicialización Q específica por acción
+
+Los tres tabulares admiten `initial_q: action_potential`. En lugar de asignar el mismo Φ(s) a todas las acciones desconocidas como hace `shared_waste`, calculan **Q₀(s,a) = r(s,a) + γΦ(s′)**. La estimación usa el resultado de la acción legal sin ejecutarla en la mina. Al avanzar, el potencial se descuenta al nuevo período. Para un sucesor terminal el aporte futuro es cero. STOP vale cero y una entrada ya aprendida prevalece sobre la estimación inicial.
+
+**Conclusión T5.** Con T1 + T2, añadir T5 produjo la mayor entrega individual de Q-learning (681.319), pero la política cerró en −1.397.627. Al combinarlo con T3, la entrega bajó a 677.621 y la política alcanzó 664.524. La configuración preferible depende de si se busca un plan previo o una política que decida durante la operación.
+
+### Reproducción y alcance
+
+Desde la raíz, ejecutar por separado los perfiles completos de diez semillas y 20.000 transiciones por semilla.
+
+```bash
+python main.py experiments --config configs/cone/config.yml
+python main.py experiments --config configs/mineral/config.yml
+```
+
+Para repetir el piloto, copiar cada carpeta, fijar `seeds: [0]` en su `config.yml` y `transitions: 1500` en cada YAML de modelo. Para reproducir las filas individuales, usar `train` con Q-learning y activar únicamente las opciones indicadas. Los valores de control son `action_space: cone`, `stop_on_tie: false`, `exploration: uniform` e `initial_q: zero`. T3 y T5 requieren `cone` o `mineral`. Los resultados del piloto corresponden a la ejecución corta y no establecen estabilidad entre semillas.
+
+<a id="investigacion-v"></a>
+
+## Investigación puntual V1–V6 · ¿Cuánto aporta el aprendizaje?
+
+**El salto desde cero se explica en gran medida por los objetivos que se permite elegir y por conservar el mejor plan de muchas trayectorias.** Con esos dos mecanismos, una búsqueda uniforme alcanza el 92,85 % del óptimo sin actualizar Q. Para medir el aporte del entrenamiento hay que comparar cada modelo con una búsqueda que ya disponga de la misma información económica.
+
+### Protocolo y comprobaciones
+
+Se realizaron 310 ejecuciones cortas con semillas 0 a 9, 1.500 transiciones por ejecución y 20 recorridos por evaluación. Se partió de [la configuración experimental](../configs/mineral/config.yml), con ε constante de 0,3 salvo donde se indica. Los controles se ejecutaron temporalmente en memoria. No se incorporaron modelos, métricas ni opciones permanentes. El presupuesto iguala decisiones ejecutadas. T3, T5 y la planificación añaden trabajo de cálculo por decisión.
+
+- **Entrega** es el mejor VAN encontrado durante el entrenamiento, incluido el plan vacío. **Política** es la media de los recorridos finales completos sin exploración. **Protegido** promedia el mejor prefijo de cada recorrido.
+- Las tablas muestran medias entre semillas redondeadas al entero más cercano. Una semilla rentable tiene VAN medio de política estrictamente positivo. Los 20 recorridos comparten un modelo y pueden ser idénticos. Se comparan diez entrenamientos independientes por configuración.
+- En la auditoría del piloto de semilla 0 se recalcularon los cinco planes desde el CSV de bloques, comprobando orden, nueve predecesores superiores, ausencia de duplicados, capacidad y descuento. Dyna-Q y Prioritized Sweeping extrajeron 107 y 25 bloques por período. Ambos dieron −924.632 + 1.760.474 / 1,08 = **705.436,52**, coincidente con la cota MILP de brecha cero. Los modelos recibieron la instancia sin el plan del cliente.
+
+### V1 · Búsqueda aleatoria sin actualizar Q
+
+Se desactivó `observe` en Q-learning, se fijó Q inicial en cero y se conservó el mejor prefijo de entrenamiento. Se usaron dos controles para distinguir el efecto de parar al azar. En el primero, ε = 1 selecciona uniformemente entre las acciones disponibles salvo STOP, incluido avanzar, y solo para si es obligatorio. En el segundo, ε = 0,3 permite que STOP participe en los empates de la rama de explotación.
+
+| Espacio | Uniforme sin parada voluntaria | Q fija en cero con ε = 0,3 |
+|---|---:|---:|
+| Todos los conos | 0 | 0 |
+| Objetivos minerales | 655.005 | 623.995 |
+
+**Conclusión V1.** En las diez semillas, ambas búsquedas encontraron planes positivos con objetivos minerales y ninguna lo consiguió con todos los conos. El control anterior de cinco semillas correspondía a la segunda columna de resultados. El modo de parar afecta la longitud de los recorridos y las oportunidades de encontrar un buen plan.
+
+### V2 · Heurística económica sin aprendizaje
+
+Se mantuvo desactivado `observe` y se activaron T1, T2, T3 y T5. Con ε = 0,3, la exploración mezcla elecciones uniformes y económicas. La explotación utiliza siempre la estimación inicial de cada acción. La tabla Q permanece vacía. Esta configuración entregó **664.514** de media, con desviación estándar muestral de 4.935. Su política sin exploración terminó en **−1.397.627** en las diez semillas.
+
+**Conclusión V2.** Frente a los 623.995 del control con el mismo ε, la heurística elevó la entrega media en 40.519. Elegir siempre la acción de mayor estimación inicial siguió generando pérdidas. Conservar el mejor intento explica por qué puede existir una buena entrega junto a una mala política.
+
+### V3 · Qué se encontró antes de aprender
+
+Se tomó el máximo de la traza registrado con cero actualizaciones. Las redes guardan la extracción antes de entrenar en cada transición. En la transición 1.000 termina el calentamiento y ocurre la primera actualización. Quedan 501 actualizaciones posibles hasta la transición 1.500.
+
+| Red | Mejor VAN medio previo | Entrega media final | Semillas que mejoraron después |
+|---|---:|---:|---:|
+| DQN | 671.094 | 675.843 | 3/10 |
+| Double DQN | 671.094 | 671.094 | 0/10 |
+
+En la semilla 0 ambas redes encontraron 669.523 en la transición 891. Como comprobación adicional, se desactivó `_train` en DQN y se mantuvieron las 1.500 decisiones, el calentamiento y la exploración. Sin pesos aprendidos, las dos arquitecturas tienen la misma regla de elección. Este control conservó el máximo previo en las diez semillas.
+
+**Conclusión V3.** El aprendizaje neuronal añadió poco al mejor plan durante este presupuesto corto. La coincidencia inicial entre las redes se explica por su exploración compartida antes de actualizar pesos. Este resultado no permite extrapolar a las 20.000 transiciones del perfil completo.
+
+### V4 · Diferencia frente al control sin actualizaciones
+
+Para los tabulares se usó V2 y para las redes el control de V3. La diferencia se calculó por semilla antes de redondear. Las victorias, empates y derrotas comparan entregas emparejadas con tolerancia de 0,01. La última columna cuenta semillas cuya política completa fue rentable.
+
+| Modelo | Entrega | Diferencia media | Gana / empata / pierde | Óptimos | Política | Protegido | Rentables |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Q-learning | **692.813** | +28.299 | 10 / 0 / 0 | 5/10 | 119.525 | 445.498 | 7/10 |
+| Dyna-Q | 685.011 | +20.497 | 9 / 1 / 0 | 3/10 | 131.157 | 456.425 | 7/10 |
+| Prioritized Sweeping | 682.387 | +17.873 | 9 / 0 / 1 | 2/10 | **649.863** | 649.863 | **10/10** |
+| DQN | 675.843 | +4.749 | 3 / 7 / 0 | 0/10 | −684.031 | 126.831 | 2/10 |
+| Double DQN | 671.094 | 0 | 0 / 10 / 0 | 0/10 | −791.812 | 65.108 | 1/10 |
+
+**Conclusión V4.** Q-learning fue el mejor buscador de planes en promedio. Prioritized Sweeping fue el más consistente al ejecutar la política. Las pérdidas de Q-learning en las semillas 8 y 9 superaron 1,39 millones cada una, lo que explica por qué su media final bajó al ampliar el piloto. Estas diferencias son descriptivas y dependen del control, la instancia y el presupuesto.
+
+### V5 · Efectos individuales en Q-learning
+
+Se mantuvo el presupuesto y se cambiaron las opciones indicadas sobre el control de conos. T3 y T5 se probaron por separado sobre T1 + T2 y después en conjunto. Esto mide su efecto condicionado a los objetivos minerales y a la regla de parada.
+
+| Opciones | Entrega | Política | Protegido | Semillas con política rentable |
+|---|---:|---:|---:|---:|
+| Control | 0 | −13.736.862 | 0 | 0/10 |
+| T1 | 628.771 | −1.434.343 | 0 | 0/10 |
+| T1 + T2 | 628.771 | 0 | 0 | 0/10 |
+| T1 + T2 + T3 | 660.039 | 0 | 0 | 0/10 |
+| T1 + T2 + T5 | 683.262 | **407.490** | **547.253** | **9/10** |
+| T1 + T2 + T3 + T5 | **692.813** | 119.525 | 445.498 | 7/10 |
+
+**Conclusión V5.** T1 explica la mayor parte del salto de la entrega. T2 conserva esa entrega y evita pérdidas por empate, aunque quedarse en cero tampoco produce beneficios. T5 distingue las acciones desde la primera visita. Al añadir T3 sobre T5, la entrega mejora en 9.551 y la política pierde 287.965 de media. La combinación que parecía preferible con la semilla 0 cambia al ampliar la muestra.
+
+### V6 · Qué ocurre si conviene dejar mineral en el terreno
+
+Los dos archivos sin restricción tienen óptimos que incluyen todos los bloques positivos alcanzables (42 de 42 en la mina de 105 y 43 de 43 en la de 495). Para estudiar una selección parcial se simularon dos límites de capacidad. Cada modelo se entrenó desde cero en cada escenario. Esto mide sensibilidad al problema y no demuestra transferencia de una política entre minas.
+
+**495 bloques, dos períodos de 65 bloques, descuento del 8 %.** MILP alcanzó 375.245,70 con 42 de 43 bloques positivos y uso de 65 y 65. La búsqueda uniforme de V1 entregó 241.941 de media. El control con Q fija en cero y ε = 0,3 entregó 174.909 y la heurística sin aprendizaje alcanzó 300.807.
+
+| Modelo | Entrega | Política | Protegido | Semillas con política rentable |
+|---|---:|---:|---:|---:|
+| Q-learning | 305.803 | −789.820 | 4.143 | 0/10 |
+| Dyna-Q | 316.376 | −637.126 | 4.281 | 0/10 |
+| Prioritized Sweeping | **329.633** | −458.037 | 23.517 | 2/10 |
+| DQN | 289.721 | −1.036.877 | 0 | 0/10 |
+| Double DQN | 298.596 | −744.559 | 0 | 0/10 |
+
+Ninguna entrega alcanzó el óptimo en las 50 ejecuciones entrenadas. La cota de MILP corresponde al problema con precedencias y capacidad. No se verificó si puede reproducirse íntegramente con objetivos minerales bajo este límite. Parte de la brecha podría deberse a la restricción de acciones.
+
+**105 bloques, un período de 25 bloques, sin descuento.** Se preparó la hoja «105 Bloques» del archivo sin restricción con la superficie en Z máxima. Hay 31 bloques superficiales de valor 8.000. Basta elegir 25 para alcanzar el óptimo de 200.000. Los cinco modelos y ambos controles tabulares sin actualización (Q cero con ε = 0,3 y heurística) lo encontraron en las diez semillas. Las políticas finales promediaron 200.000 en cada tabular, 199.720 en DQN y 154.680 en Double DQN. La facilidad de sustituir un bloque positivo por otro limita lo que permite concluir esta instancia.
+
+**Incidencia numérica.** Al explorar también capacidad 66 en la mina de 495, el verificador rechazó el resultado. El plan dio 657.936,296296 y el solver informó 657.936,296311 como objetivo y cota. La diferencia de aproximadamente 0,000015 supera la tolerancia del proyecto. Se excluyó ese escenario sin cambiar la tolerancia ni el solver.
+
+**Conclusión V6.** Que el óptimo deje mineral sin extraer no basta para distinguir un buen agente de una buena búsqueda. En la mina de 105 hay abundantes alternativas equivalentes. En la de 495, al reducir la capacidad de 108 a 65, Prioritized Sweeping pasó de 10 a 2 semillas con política rentable. La calidad de la entrega oculta esa fragilidad.
+
+### Alcance operativo · Qué conoce la máquina antes de decidir
+
+El simulador usa un único valor por bloque para orientar decisiones y liquidar la recompensa. Si ese valor representa una estimación geológica disponible al planificar, el experimento mide la capacidad de explotar ese modelo. Si representa el valor que se descubrirá al extraer, usarlo por anticipado da información privilegiada. Incluso con estimaciones legítimas, el escenario actual supone que se cumplen exactamente.
+
+| Componente | Información utilizada antes de actuar | Implicación para una máquina |
+|---|---|---|
+| [T1](../src/envs/mine_env.py) | El signo del valor de cada bloque decide si se ofrece como objetivo. | La propia lista de acciones revela qué bloques serán positivos, aunque el estado no muestre sus valores. |
+| [T3 y T5](../src/training/cone_economics.py) | Se anticipa la recompensa del cono y se calcula el potencial restante con el mapa completo. | Con incertidumbre, estas señales tendrían que proceder de estimaciones disponibles en ese instante. |
+| [DQN y Double DQN](../src/models/dqn.py) | Incluso las diez entradas originales incluyen valor del cono, mineral positivo y potencial antes y después. | Desactivar los atributos económicos adicionales no elimina la información anticipada. |
+| [Entrega](../src/models/base.py) y P1.7-B | Se conserva la mejor secuencia tras muchos intentos o el mejor corte al conocer el recorrido completo. | Una máquina solo puede detener futuras extracciones. Los costos ya incurridos permanecen. |
+
+**Conclusión operativa.** El resultado actual mide planificación repetida sobre una mina conocida. El contrato de `predict()` exige la misma instancia usada para entrenar. En modo mineral, una acción extrae un cono completo sin modelar el desplazamiento de la máquina ni recibir mediciones intermedias. Tampoco se ensayó una política congelada ante una geología desconocida.
+
+Para evaluar una aplicación en terreno habría que separar el mapa estimado que ve el agente del valor realizado que conoce el simulador, revelar mediciones conforme estén disponibles y comparar métodos con la misma información. El indicador principal sería el VAN realizado de una trayectoria irreversible por escenario reservado, acompañado de la frecuencia y magnitud de pérdidas. La política puede responder a nuevas observaciones sin modificar sus pesos durante la operación. Aprender en línea es una decisión adicional. Estas condiciones describen una evaluación futura y no se implementaron en este estudio.

@@ -41,6 +41,9 @@ class SharedWastePotential:
     def undiscounted(self, extracted: frozenset) -> float:
         value = self._cache.get(extracted)
         if value is None:
+            # Candidate previews can generate many more sets than actual transitions.
+            if len(self._cache) >= 4096:
+                self._cache.clear()
             value = 0.0
             for o, ore_value, wastes in self.terms:
                 if o in extracted:

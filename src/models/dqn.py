@@ -72,7 +72,8 @@ from src.models.base import MineEstimator
 from src.models.exploration import SCHEDULES, epsilon_at
 from src.models.register import register
 from src.models.tabular import EpisodeRecord, ObservedPlan, PolicyRollout
-from src.training.monitor import PolicyMonitor
+from src.training.cone_economics import ConeEconomics
+from src.training.monitor import PolicyMonitor, PolicyPrefix
 from src.training.potential import SharedWastePotential
 
 BASE_FEATURES = 10
@@ -103,13 +104,22 @@ class DQNParams:
     action_space: str = "cone"
     feature_set: str = "base"
 
-    FIXED: ClassVar[tuple[str, ...]] = ("transitions", "policy_rollouts")
+    stop_on_tie: bool = False
+    exploration: str = "uniform"
+
+    FIXED: ClassVar[tuple[str, ...]] = ("transitions", "policy_rollouts", "stop_on_tie")
     SMOKE: ClassVar[dict] = {"transitions": 300, "policy_rollouts": 2, "warmup": 50, "replay_size": 300,
                              "target_update": 100}
 
     def __post_init__(self):
         if self.feature_set not in ("base", "economic"):
             raise ValueError("feature_set debe ser base o economic")
+        if type(self.stop_on_tie) is not bool:
+            raise ValueError("stop_on_tie debe ser booleano")
+        if self.exploration not in ("uniform", "economic"):
+            raise ValueError("exploration debe ser uniform o economic")
+        if self.exploration == "economic" and self.action_space == "cursor":
+            raise ValueError("exploration: economic requiere cone o mineral")
         if self.epsilon_schedule not in SCHEDULES:
             raise ValueError(f"epsilon_schedule debe ser uno de {sorted(SCHEDULES)}")
         if self.action_space not in ACTION_SPACES:
@@ -140,6 +150,7 @@ class ConeFeatures:
         ids = sorted(env.blocks)
         self.index = {block_id: n for n, block_id in enumerate(ids)}
         self.candidates = [b for b in env.order if env.blocks[b].reachable]  # order of cone_actions
+        self.target_is_ore = np.array([env.blocks[b].value > 0 for b in self.candidates])
         self.row_of = {block_id: row for row, block_id in enumerate(self.candidates)}
         members = np.zeros((len(self.candidates), len(ids)))
         for row, block_id in enumerate(self.candidates):
@@ -241,9 +252,11 @@ class ConeFeatures:
             return (), np.zeros((0, self.width))
         parameters = self.parameters
         pending = self.pending(state)
-        if self.action_space == "cone":
+        if self.action_space != "cursor":
             cone = self.members * pending[None, :]            # pending blocks of each candidate's cone
             alive = pending[[self.index[b] for b in self.candidates]] > 0
+            if self.action_space == "mineral":
+                alive &= self.target_is_ore
             used = cone @ self.usage
             if parameters.capacity is None:
                 fits = np.ones(len(self.candidates), dtype=bool)
@@ -296,7 +309,7 @@ class DQNEstimator(MineEstimator):
     def __init__(self, gamma=1.0, epsilon=0.3, epsilon_schedule="constant", transitions=20_000,
                  policy_rollouts=20, hidden_units=32, hidden_layers=2, learning_rate=0.001, batch_size=32,
                  replay_size=10_000, warmup=1_000, train_every=1, target_update=500, action_space="cone",
-                 random_state=0, feature_set="base"):
+                 random_state=0, feature_set="base", stop_on_tie=False, exploration="uniform"):
         self.gamma = gamma
         self.epsilon = epsilon
         self.epsilon_schedule = epsilon_schedule
@@ -312,6 +325,8 @@ class DQNEstimator(MineEstimator):
         self.target_update = target_update
         self.action_space = action_space
         self.random_state = random_state
+        self.stop_on_tie = stop_on_tie
+        self.exploration = exploration
         self.feature_set = feature_set
 
     # --- contract -------------------------------------------------------------------------
@@ -321,6 +336,7 @@ class DQNEstimator(MineEstimator):
         env = MineEnv(instance.mine, instance.problem, instance.precedences, instance.environment,
                       self.action_space)
         potential = SharedWastePotential(env.blocks, env.cones, instance.problem.discount_rate)
+        economics = ConeEconomics(env, potential)
         self.features_ = ConeFeatures(env, potential, self.action_space, self.feature_set)
         self.rng_ = random.Random(self.random_state)
         self._replay_rng = np.random.default_rng(self.random_state)
@@ -352,7 +368,12 @@ class DQNEstimator(MineEstimator):
                 if actions:
                     epsilon = epsilon_at(self.epsilon_schedule, self.epsilon, transitions, self.transitions)
                     explore = transitions < self.warmup or self.rng_.random() < epsilon
-                    choice = self.rng_.randrange(len(actions)) if explore else self._greedy(rows, self.rng_)
+                    if explore and self.exploration == "economic":
+                        choice = actions.index(economics.explore(state, actions, self.rng_))
+                    elif explore:
+                        choice = self.rng_.randrange(len(actions))
+                    else:
+                        choice = self._greedy(rows, self.rng_)
                 action = STOP if choice is None else actions[choice]
                 step = env.view_step(state, action)
                 transitions += 1
@@ -416,7 +437,8 @@ class DQNEstimator(MineEstimator):
             "best_checkpoint": self.monitor_.best,
             "best_observed": {"npv": best.evaluation.npv, "episode": best.episode, "step": best.step,
                               "blocks": len(best.plan.extractions)},
-            "policy": {"rollouts": len(values), "npv_mean": mean(values), "npv_min": min(values),
+            "policy": {"protected_npv_mean": mean(r.protected_evaluation.npv for r in self.policy_),
+                       "rollouts": len(values), "npv_mean": mean(values), "npv_min": min(values),
                        "npv_max": max(values),
                        "episode_cap_rollouts": sum(r.end == "episode_cap" for r in self.policy_)},
         }
@@ -492,6 +514,7 @@ class DQNEstimator(MineEstimator):
         return {"transitions": transitions, "simulator_calls": env.calls, "updates": self.n_updates_}
 
     def _policy_rollout(self, env: MineEnv, instance: MineInstance, rollout: int) -> PolicyRollout:
+        prefix = PolicyPrefix(env)
         rng = random.Random(f"{self.random_state}:policy:{rollout}")  # never touches the training RNG
         state, extractions, steps, ties, end = env.initial_state(), [], 0, 0, "episode_cap"
         while steps < instance.environment.max_steps:
@@ -499,13 +522,16 @@ class DQNEstimator(MineEstimator):
             values = self.q_values(rows)
             best = max(0.0, float(values.max())) if len(values) else 0.0
             ties += sum(1 for v in values if v == best) + (best == 0.0) > 1
-            choice = self._greedy(rows, rng) if actions else None
+            stop = self.stop_on_tie and best == 0.0
+            choice = self._greedy(rows, rng) if actions and not stop else None
             step = env.view_step(state, STOP if choice is None else actions[choice])
             steps += 1
             extractions.extend(Extraction(i, step.state.period) for i in step.extracted)
+            prefix.observe(extractions)
             state = step.state
             if step.terminal:
                 end = step.reason
                 break
         plan = Plan(tuple(extractions))
-        return PolicyRollout(rollout, plan, checked_evaluation(instance, plan), steps, end, ties, 0, 0)
+        return PolicyRollout(rollout, plan, checked_evaluation(instance, plan), steps, end, ties, 0, 0,
+                             *prefix.result(instance, plan))

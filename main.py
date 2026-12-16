@@ -124,10 +124,15 @@ def model_report(mode: str, config: RunConfig, instance: MineInstance, key: str,
             policy = run.estimator.policy_
             best = max(policy, key=lambda rollout: rollout.evaluation.npv)
             row["diagnostics"]["policy"]["best_periods"] = period_breakdown(instance, best.plan)
+            protected = max(policy, key=lambda r: r.protected_evaluation.npv)
+            row["diagnostics"]["policy"]["protected_best_periods"] = period_breakdown(
+                instance, protected.protected_plan
+            )
     if all("best_checkpoint" in row["diagnostics"] for row in rows):
         diagnostics = [row["diagnostics"] for row in rows]
         summary["best_observed_mean"] = mean(d["best_observed"]["npv"] for d in diagnostics)
         summary["policy_final_mean"] = mean(d["policy"]["npv_mean"] for d in diagnostics)
+        summary["policy_protected_mean"] = mean(d["policy"]["protected_npv_mean"] for d in diagnostics)
         summary["policy_checkpoint_mean"] = mean(d["best_checkpoint"]["npv_mean"] for d in diagnostics)
     reference = None
     if reference_file is not None:
@@ -176,7 +181,7 @@ def run_train(config: RunConfig) -> Path:
 SUMMARY_COLUMNS = ("model", "status", "seeds", "score_mean", "score_std", "ci95_low", "ci95_high",
                    "gap_percent_mean", "reached_reference", "cost_unit", "cost_to_reference_mean",
                    "cost_to_reference_std", "cost_to_best_mean", "cost_to_best_std", "cost_spent_mean",
-                   "best_observed_mean", "policy_final_mean", "policy_checkpoint_mean",
+                   "best_observed_mean", "policy_final_mean", "policy_protected_mean", "policy_checkpoint_mean",
                    "seconds", "params", "error")
 
 
@@ -200,6 +205,7 @@ def summary_row(entry: dict) -> dict:
     return {"model": entry["model"], "status": entry["status"], "seeds": n,
             "best_observed_mean": summary.get("best_observed_mean"),
             "policy_final_mean": summary.get("policy_final_mean"),
+            "policy_protected_mean": summary.get("policy_protected_mean"),
             "policy_checkpoint_mean": summary.get("policy_checkpoint_mean"),
             "score_mean": summary.get("score_mean"), "score_std": summary.get("score_std"),
             "ci95_low": ci[0], "ci95_high": ci[1], "gap_percent_mean": summary.get("gap_percent_mean"),
