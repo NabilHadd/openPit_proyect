@@ -10,11 +10,11 @@ params:                  # mismo presupuesto y exploración que Q-learning, para
   gamma: 1.0
   epsilon: 0.3
   epsilon_schedule: constant
-  transitions: 100000    # presupuesto: pasos REALES por semilla
+  transitions: 20000    # presupuesto: pasos REALES por semilla
   policy_rollouts: 20
   initial_q: zero        # valor inicial de Q: zero = 0 | shared_waste = potencial de estéril repartido
                          # (src/training/potential.py; equivale a reward shaping por potencial)
-  action_space: cursor   # cómo se mueve el agente por la mina:
+  action_space: cone   # cómo se mueve el agente por la mina:
                          #   cursor = movimientos: parte en el bloque inicial y avanza en 6 direcciones
                          #            (cada paso extrae el cono del bloque al que llega). Réplica de Quelopana & Navarra.
                          #   cone   = libre, como DQN: elige cualquier bloque y extrae su cono completo hacia

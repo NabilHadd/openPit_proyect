@@ -100,7 +100,7 @@ OTHER_MODELS = {"dyna_q": {"planning_steps": 3}, "prioritized_sweeping": {"plann
 def model_fingerprint(key: str, name: str, seed: int) -> dict:
     from src.models.register import spec
     instance, params = cases()[name]
-    if key == "dqn":
+    if key in ("dqn", "double_dqn"):
         smoke = spec(key).params.SMOKE
         model = spec(key).estimator(**smoke, random_state=seed).fit(instance)
         return {"best": _digest(_plan(model.best_observed_.plan)), "trace": _digest([[c, v] for c, v in model.trace_]),

@@ -56,10 +56,10 @@ from src.data.dataset import Mine
 from src.data.instance import MineInstance
 from src.envs.mine_env import ACTION_SPACES, STOP, MineEnv, State
 from src.evaluation.metrics import Evaluation, Plan, checked_evaluation, same_value
-from src.evaluation.plots import plot_history
-from src.evaluation.reporter import write_json, write_plan_csv
+from src.evaluation.reporter import write_json
 from src.models.base import MineEstimator
 from src.models.exploration import SCHEDULES, epsilon_at
+from src.training.monitor import PolicyMonitor
 from src.training.potential import SharedWastePotential
 
 INITIAL_Q = ("zero", "shared_waste")
@@ -163,8 +163,13 @@ class TabularQ(MineEstimator):
         self._reset_learning()
         if self.initial_q == "shared_waste":
             self._potential = SharedWastePotential(env.blocks, env.cones, instance.problem.discount_rate)
+        self.monitor_ = PolicyMonitor(instance, self.action_space, self.transitions)
         best = self._start_trace(instance, self._counters(0, env))
         visited, pairs = set(), Counter()
+
+        def rollout(evaluation_env, index):
+            return self._policy_rollout(evaluation_env, instance, visited, index)
+
         history = []
         transitions = 0
         while transitions < self.transitions:
@@ -188,6 +193,8 @@ class TabularQ(MineEstimator):
                     total += reward
                     if self._offer(self._counters(transitions, env), total):
                         best = total, env.plan, episode, steps
+                if transitions in self.monitor_.points:
+                    self.policy_ = self.monitor_.evaluate(self, transitions, rollout)
                 state, actions = following, next_actions
             final = checked_evaluation(instance, env.plan)
             if not same_value(total, final.npv):
@@ -206,8 +213,7 @@ class TabularQ(MineEstimator):
         self.history_ = tuple(history)
         self.best_observed_ = ObservedPlan(best[1], best_evaluation, best[2], best[3])
         self.trace_ = tuple(self._trace)
-        self.counters_ = self._counters(transitions, env)  # before the rollouts: they are not budget
-        self.policy_ = tuple(self._policy_rollout(env, instance, visited, r) for r in range(self.policy_rollouts))
+        self.counters_ = self._counters(transitions, env)  # policy calls use a separate simulator
         self.n_transitions_ = transitions
         self.unique_states_ = len(visited)
         self.unique_pairs_ = len(pairs)
@@ -231,6 +237,7 @@ class TabularQ(MineEstimator):
                          "episode_ends": dict(sorted(Counter(e.end for e in self.history_).items())),
                          "unique_states": self.unique_states_, "unique_pairs": self.unique_pairs_,
                          "pairs_visited_once": self.pairs_visited_once_ / self.unique_pairs_},
+            "best_checkpoint": self.monitor_.best,
             "best_observed": {"npv": best.evaluation.npv, "episode": best.episode, "step": best.step,
                               "blocks": len(best.plan.extractions)},
             "policy": {"rollouts": len(values), "npv_mean": mean(values), "npv_min": min(values),
@@ -242,19 +249,12 @@ class TabularQ(MineEstimator):
         }
 
     def save_artifacts(self, folder: Path) -> None:
-        """best_observed.csv (the delivered plan), policy_best.csv (best policy rollout),
-        training.json (episodes and rollouts), q-table.json and training.svg (VAN of every
-        training episode and best so far)."""
         check_is_fitted(self, "best_observed_")
-        folder = Path(folder)
-        write_plan_csv(folder / "best_observed.csv", self.best_observed_.plan)
-        best_rollout = max(self.policy_, key=lambda r: r.evaluation.npv)  # first one among ties
-        write_plan_csv(folder / "policy_best.csv", best_rollout.plan)  # already verified in its rollout
-        write_json(folder / "training.json", {
-            "episodes": [asdict(e) for e in self.history_],
-            "policy_rollouts": [asdict(r) for r in self.policy_]})
-        write_json(folder / "q-table.json", q_table_payload(self))
-        plot_history([e.npv for e in self.history_], folder / "training.svg")
+        self.monitor_.save(self, Path(folder))
+        write_json(Path(folder) / "q-table.json", q_table_payload(self))
+
+    def policy_weights(self):
+        return q_table_payload(self)
 
     def compare_reference(self, reference_npv: float) -> dict[str, int]:
         """Policy rollouts whose VAN matches the reference; policy_always_matches is 1 when
@@ -347,6 +347,8 @@ class TabularQ(MineEstimator):
                next_actions: tuple[str, ...], terminal: bool) -> float:
         target = self.td_target(reward, next_state, next_actions, terminal)
         previous = self.value(state, action)
+        if hasattr(self, "monitor_"):
+            self.monitor_.observe(1, previous, abs(target - previous))
         updated = previous + self.alpha * (target - previous)
         self.q_[self.state_key(state), action] = updated
         self.n_updates_ += 1

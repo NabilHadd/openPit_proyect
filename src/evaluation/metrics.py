@@ -101,3 +101,25 @@ def checked_evaluation(instance: MineInstance, plan: Plan) -> Evaluation:
     if result.feasible is not True:
         raise RuntimeError(f"El modelo produjo un plan inválido: {result.errors}")
     return result
+
+
+def period_breakdown(instance: MineInstance, plan: Plan) -> list[dict]:
+    """Economic classification uses block value, as in SharedWastePotential."""
+    problem = instance.problem
+    blocks = instance.mine.by_id
+    rows = []
+    for period in range(problem.periods):
+        selected = [blocks[item.block_id] for item in plan.extractions if item.period == period]
+        ore = sum(block.value > 0 for block in selected)
+        raw = sum(block.value for block in selected)
+        rows.append({
+            "period": period,
+            "ore_blocks": ore,
+            "waste_blocks": len(selected) - ore,
+            "raw_value": raw,
+            "npv": discounted_value(raw, period, problem.discount_rate),
+            "capacity": problem.capacity,
+            "unit": problem.capacity_unit,
+            "used": sum(block_usage(block, problem) for block in selected) if problem.capacity is not None else None,
+        })
+    return rows

@@ -1,0 +1,32 @@
+# Double DQN selecciona con la red online y evalúa con la red objetivo.
+# Para una comparación directa, mantén estos parámetros iguales a dqn.yml.
+
+params:
+  feature_set: economic  # base: 10 atributos originales | economic: agrega acceso y capacidad
+  gamma: 1.0             # cuanto pesa el valor futuro, en [0, 1]
+  epsilon: 0.3           # azar de la exploración (constante, o inicial si el schedule es linear)
+  epsilon_schedule: constant
+  transitions: 20000     # presupuesto: acciones de cono por semilla
+  policy_rollouts: 20    # planes construidos con la política aprendida
+  hidden_units: 32       # neuronas por capa oculta (ReLU)
+  hidden_layers: 2       # capas ocultas
+  learning_rate: 0.001   # tasa de aprendizaje de Adam
+  batch_size: 32         # transiciones por actualización de la red
+  replay_size: 10000     # transiciones que guarda la memoria de repetición (se descarta la más antigua)
+  warmup: 1000           # transiciones iniciales al azar, antes de la primera actualización
+  train_every: 1         # una actualización de la red cada train_every transiciones
+  target_update: 500     # transiciones entre copias de la red objetivo
+  action_space: cone     # cómo se mueve el agente por la mina:
+                         #   cone   = libre: elige cualquier bloque y extrae su cono completo hacia arriba
+                         #            (sin cursor ni bloque inicial).
+                         #   cursor = movimientos, como los tabulares: parte en el bloque inicial y avanza en
+                         #            6 direcciones; cada movimiento se describe con el cono del bloque al que llega.
+                         # Las transiciones solo se comparan entre modelos con el mismo action_space.
+
+tuning:                  # modo tuning por búsqueda aleatoria (aún no implementado)
+  distributions:
+    learning_rate: {distribution: loguniform, low: 0.0001, high: 0.01}
+    hidden_units: {distribution: choice, values: [16, 32, 64]}
+    epsilon: {distribution: uniform, low: 0.1, high: 0.9}
+    target_update: {distribution: choice, values: [100, 500, 2000]}
+  # transitions y policy_rollouts no se ajustan: presupuesto y evaluación iguales para toda configuración.

@@ -85,6 +85,13 @@ class ExperimentsTests(unittest.TestCase):
             self.assertTrue(rows["exploding_test"]["error"].startswith("RuntimeError: falla a propósito"))
             self.assertIn("transitions=300", rows["q_learning"]["params"])
 
+    def test_mixed_action_spaces_fail_before_creating_results(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = experiments_config(directory, ["q_learning", "dqn"])
+            with self.assertRaisesRegex(ValueError, "action_space"):
+                run("experiments", "--config", str(config))
+            self.assertEqual(runs(directory, "experiments"), [])
+
     def test_the_planned_models_run_side_by_side(self):
         """The models of configs/config.yml (experiments) with cheap YAMLs, on synthetic data."""
         cheap = {"dyna_q": {"params": {"transitions": 300, "policy_rollouts": 2, "planning_steps": 3}},
@@ -93,7 +100,9 @@ class ExperimentsTests(unittest.TestCase):
                                     "target_update": 100}}}
         with tempfile.TemporaryDirectory() as directory:
             experiments_config(directory, [])  # data and reference
+            cheap["double_dqn"] = cheap["dqn"]
             for key, values in cheap.items():
+                values["params"]["action_space"] = "cone"
                 Path(directory, f"{key}.yml").write_text(yaml.safe_dump(values))
             config = write_config(directory, experiments=list(cheap), seeds=[9, 10])
             result = run("experiments", "--config", str(config))

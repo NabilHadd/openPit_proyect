@@ -73,10 +73,10 @@ class TabularActionSpaceTests(unittest.TestCase):
                     model = planner(**params, planning_steps=0, random_state=1).fit(instance)
                     self.assertTrue(same_fit(model, baseline))
 
-    def test_the_cone_experiment_runs_the_four_models_freely_with_the_same_budget_and_seeds(self):
-        """configs/cone/: the comparison of the 4 models with the same actions, as main.py reads it."""
+    def test_the_cone_experiment_runs_the_five_models_freely_with_the_same_budget_and_seeds(self):
+        """configs/cone/: the comparison of the 5 models with the same actions, as main.py reads it."""
         config = load_config(PROJECT_ROOT / "configs" / "cone" / "config.yml")
-        self.assertEqual(config.experiments, ("q_learning", "dyna_q", "prioritized_sweeping", "dqn"))
+        self.assertEqual(config.experiments, ("q_learning", "dyna_q", "prioritized_sweeping", "dqn", "double_dqn"))
         self.assertEqual(config.seeds, tuple(range(10)))
         self.assertEqual(config.model_file("dqn"), PROJECT_ROOT / "configs" / "cone" / "dqn.yml")
         settings = load_models(config, config.experiments)

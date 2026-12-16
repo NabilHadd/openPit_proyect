@@ -175,7 +175,7 @@ class CLITests(unittest.TestCase):
             second = run("train", "--config", str(config))
             third = run("train", "--config", str(write_config(directory, "none.yml", solution=None)))
             names = sorted(p.name for p in (first / "seed-9").iterdir())
-            self.assertEqual(names, ["best_observed.csv", "policy_best.csv", "q-table.json", "training.json", "training.svg"])
+            self.assertEqual(names, ["best_observed.csv", "checkpoint.json", "policy_best.csv", "q-table.json", "training.json", "training.svg"])
             for name in names:
                 self.assertEqual((first / "seed-9" / name).read_bytes(), (second / "seed-9" / name).read_bytes())
                 self.assertEqual((first / "seed-9" / name).read_bytes(), (third / "seed-9" / name).read_bytes())
@@ -210,7 +210,8 @@ class CLITests(unittest.TestCase):
             write_plan(Path(directory) / "solution.csv", SURFACE)
             result = run("train", "--config", str(write_config(directory)))
             mine = load_mine(data)
-            row = json.loads((result / "report.json").read_text())["seeds"][0]
+            report = json.loads((result / "report.json").read_text())
+            row = report["seeds"][0]
             self.assertEqual(row["artifacts"], "seed-9")
             for name in ("best_observed.csv", "policy_best.csv"):
                 with self.subTest(plan=name):
@@ -220,6 +221,10 @@ class CLITests(unittest.TestCase):
             self.assertEqual(row["blocks"], len(delivered.entries))
             self.assertEqual(row["score"], row["diagnostics"]["best_observed"]["npv"])
             self.assertEqual(row["diagnostics"]["training"]["transitions"], 300)
+            self.assertEqual(row["delivered"]["npv"], row["score"])
+            self.assertEqual(row["delivered"]["periods"][0]["npv"], row["score"])
+            self.assertEqual(report["summary"]["policy_final_mean"], row["diagnostics"]["policy"]["npv_mean"])
+            self.assertEqual(report["summary"]["best_observed_mean"], row["score"])
             instance = MineInstance(mine, pit_precedences(mine))
             training = json.loads((result / row["artifacts"] / "training.json").read_text())
             for rollout in training["policy_rollouts"]:
@@ -227,6 +232,22 @@ class CLITests(unittest.TestCase):
                 verified = checked_evaluation(instance, plan)
                 self.assertEqual(verified.npv, rollout["evaluation"]["npv"])
                 self.assertTrue(rollout["evaluation"]["feasible"])
+
+    def test_milp_exports_a_verified_optimum_and_compares_reference(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data, solution = synthetic_inputs(directory)
+            write_plan(solution, SURFACE)
+            config = write_config(directory)
+            folder = run("milp", "--config", str(config))
+            report = json.loads((folder / "report.json").read_text())
+            self.assertFalse(report["reference_optimal"])
+            self.assertEqual(report["optimal"]["gap"], 0)
+            mine = load_mine(data)
+            instance = MineInstance(mine, pit_precedences(mine))
+            entries = load_solution(folder / "plan.csv", mine).entries
+            plan = Plan(tuple(Extraction(e.block_id, e.period) for e in entries))
+            self.assertEqual(checked_evaluation(instance, plan).npv, report["optimal"]["upper_bound"])
+            self.assertIn("scipy", report["runtime"]["dependencies"])
 
     def test_evaluate_plan_with_and_without_order(self):
         with tempfile.TemporaryDirectory() as directory:

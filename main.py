@@ -2,6 +2,7 @@
 by convention, configs/<key>.yml); the terminal only carries the mode, boolean flags and,
 for evaluate-plan, the plan to evaluate.
 
+    python main.py milp --config configs/config.yml
     python main.py train --config configs/config.yml          # the model of `train`
     python main.py experiments --config configs/config.yml    # every model of `experiments`
     python main.py evaluate-plan --config configs/config.yml [--plan RUTA]
@@ -16,6 +17,7 @@ Output folders (local time; _2, _3... if the name exists; `name` of the YAML at 
 import argparse
 from pathlib import Path
 import shutil
+from statistics import mean
 from time import perf_counter
 import traceback
 
@@ -24,7 +26,7 @@ from configs.config_settings import DEFAULT_CONFIG, RunConfig, load_config
 from src.data.dataset import Solution, load_mine, load_solution
 from src.data.instance import MineInstance
 from src.data.precedences import order_selection, pit_precedences
-from src.evaluation.metrics import Extraction, Plan, evaluate_plan
+from src.evaluation.metrics import Extraction, Plan, evaluate_plan, period_breakdown, same_value
 from src.evaluation.reporter import (code_provenance, create_run_directory, mine_metadata, runtime_metadata, write_json,
                                      write_plan_csv, write_rows_csv)
 from src.models.base import MineEstimator
@@ -37,6 +39,7 @@ def parser() -> argparse.ArgumentParser:
     modes = result.add_subparsers(dest="mode", required=True)
     for name, text in (("train", "Entrenar el modelo de train una vez por semilla y exportar sus resultados"),
                        ("experiments", "Entrenar cada modelo de experiments con las mismas semillas y resumirlos"),
+                       ("milp", "Certificar el VAN óptimo del problema minero"),
                        ("evaluate-plan", "Calcular el VAN y verificar la factibilidad de un plan")):
         mode = modes.add_parser(name, help=text, description=text)
         mode.add_argument("--config", default=DEFAULT_CONFIG, help=f"YAML de configuración; default={DEFAULT_CONFIG}")
@@ -114,11 +117,24 @@ def model_report(mode: str, config: RunConfig, instance: MineInstance, key: str,
     runs = fit_seeds(instance, estimator, seeds, directory)
     rows = [seed_row(run) for run in runs]
     summary = seeds_summary(runs)
+    for run, row in zip(runs, rows, strict=True):
+        delivered = run.estimator.predict(instance)
+        row["delivered"] = {"npv": run.score, "periods": period_breakdown(instance, delivered)}
+        if "best_checkpoint" in row["diagnostics"]:
+            policy = run.estimator.policy_
+            best = max(policy, key=lambda rollout: rollout.evaluation.npv)
+            row["diagnostics"]["policy"]["best_periods"] = period_breakdown(instance, best.plan)
+    if all("best_checkpoint" in row["diagnostics"] for row in rows):
+        diagnostics = [row["diagnostics"] for row in rows]
+        summary["best_observed_mean"] = mean(d["best_observed"]["npv"] for d in diagnostics)
+        summary["policy_final_mean"] = mean(d["policy"]["npv_mean"] for d in diagnostics)
+        summary["policy_checkpoint_mean"] = mean(d["best_checkpoint"]["npv_mean"] for d in diagnostics)
     reference = None
     if reference_file is not None:
-        reference, _ = plan_report(instance, load_solution(reference_file, instance.mine))
+        reference, witness = plan_report(instance, load_solution(reference_file, instance.mine))
         reference["kind"] = "provided_plan"
         if reference["feasible"]:
+            reference["periods"] = period_breakdown(instance, witness)
             summary.update(compare_reference(runs, rows, reference["npv"]))
     report.update(status="ok", reference=reference, seeds=rows, summary=summary)
     write_json(directory / "report.json", report)
@@ -160,6 +176,7 @@ def run_train(config: RunConfig) -> Path:
 SUMMARY_COLUMNS = ("model", "status", "seeds", "score_mean", "score_std", "ci95_low", "ci95_high",
                    "gap_percent_mean", "reached_reference", "cost_unit", "cost_to_reference_mean",
                    "cost_to_reference_std", "cost_to_best_mean", "cost_to_best_std", "cost_spent_mean",
+                   "best_observed_mean", "policy_final_mean", "policy_checkpoint_mean",
                    "seconds", "params", "error")
 
 
@@ -181,6 +198,9 @@ def summary_row(entry: dict) -> dict:
     n = len(entry["seeds"]) if entry["status"] == "ok" else None
     reached = summary.get("reached_reference")
     return {"model": entry["model"], "status": entry["status"], "seeds": n,
+            "best_observed_mean": summary.get("best_observed_mean"),
+            "policy_final_mean": summary.get("policy_final_mean"),
+            "policy_checkpoint_mean": summary.get("policy_checkpoint_mean"),
             "score_mean": summary.get("score_mean"), "score_std": summary.get("score_std"),
             "ci95_low": ci[0], "ci95_high": ci[1], "gap_percent_mean": summary.get("gap_percent_mean"),
             "reached_reference": None if reached is None else f"{reached}/{n}", "cost_unit": entry["cost_unit"],
@@ -200,6 +220,9 @@ def run_experiments(config: RunConfig) -> Path:
         raise ValueError("experiments requiere una lista no vacía de modelos en la configuración")
     settings = load_models(config, config.experiments)
     estimators = {key: build_estimator(key, settings[key]) for key in config.experiments}
+    spaces = {key: model.action_space for key, model in estimators.items() if hasattr(model, "action_space")}
+    if len(set(spaces.values())) > 1:
+        raise ValueError(f"Los modelos deben compartir action_space: {spaces}")
     instance = load_inputs(config)
     reference_file = solution_path(config)
     directory = create_run_directory(project_path(config.output) / "experiments", "experiments", config.name)
@@ -253,8 +276,33 @@ def run_evaluate_plan(config: RunConfig, plan: str | None = None) -> Path:
     return directory
 
 
+def run_milp(config: RunConfig) -> Path:
+    from src.evaluation.milp import solve_schedule
+
+    instance = load_inputs(config)
+    plan, certificate = solve_schedule(instance)
+    report = base_report("milp", config, instance)
+    certificate["periods"] = period_breakdown(instance, plan)
+    report["optimal"] = certificate
+    path = solution_path(config)
+    if path is not None:
+        reference, witness = plan_report(instance, load_solution(path, instance.mine))
+        if reference["feasible"]:
+            reference["periods"] = period_breakdown(instance, witness)
+        report["reference"] = reference
+        report["reference_optimal"] = reference["feasible"] and same_value(reference["npv"], certificate["npv"])
+    directory = create_run_directory(project_path(config.output) / "milp", "milp", config.name)
+    copy_config(config, directory)
+    write_plan_csv(directory / "plan.csv", plan)
+    write_json(directory / "report.json", report)
+    print(f"VAN óptimo: {certificate['npv']:.6f}. Reporte: {directory / 'report.json'}")
+    return directory
+
+
 def execute(args) -> Path:
     config = load_config(args.config)
+    if args.mode == "milp":
+        return run_milp(config)
     if args.mode == "train":
         return run_train(config)
     if args.mode == "experiments":

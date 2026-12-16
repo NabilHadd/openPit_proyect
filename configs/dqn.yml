@@ -8,6 +8,7 @@
 # las de modelos que también usan action_space: cone.
 
 params:
+  feature_set: base  # base: 10 atributos originales | economic: agrega acceso y capacidad
   gamma: 1.0             # cuanto pesa el valor futuro, en [0, 1]
   epsilon: 0.3           # azar de la exploración (constante, o inicial si el schedule es linear)
   epsilon_schedule: constant

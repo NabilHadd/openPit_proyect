@@ -1,5 +1,3 @@
-# EXPERIMENTO action_space: cone (ver configs/cone/config.yml). Igual que configs/q_learning.yml salvo
-# action_space: cone y transitions: 20000 (el presupuesto de DQN).
 # Hiperparámetros de Q-learning tabular. El problema, los datos y el entorno están en
 # configs/config.yml; aquí solo va cómo aprende el modelo.
 

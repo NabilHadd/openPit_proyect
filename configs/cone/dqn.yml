@@ -1,5 +1,4 @@
-# EXPERIMENTO action_space: cone (ver configs/cone/config.yml). Copia exacta de configs/dqn.yml:
-# DQN ya usa action_space: cone y transitions: 20000.
+# Experimento económico de configs/cone/config.yml con los mismos atributos que Double DQN.
 # Hiperparámetros de DQN (src/models/dqn.py). El problema, los datos y el entorno están en
 # configs/config.yml; aquí solo va cómo aprende el modelo.
 # DQN = Q-learning con una red neuronal pequeña en vez de la tabla. La red recibe atributos
@@ -10,6 +9,7 @@
 # las de modelos que también usan action_space: cone.
 
 params:
+  feature_set: economic  # base: 10 atributos originales | economic: agrega acceso y capacidad
   gamma: 1.0             # cuanto pesa el valor futuro, en [0, 1]
   epsilon: 0.3           # azar de la exploración (constante, o inicial si el schedule es linear)
   epsilon_schedule: constant

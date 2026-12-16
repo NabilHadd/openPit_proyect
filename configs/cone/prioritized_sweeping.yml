@@ -1,5 +1,3 @@
-# EXPERIMENTO action_space: cone (ver configs/cone/config.yml). Igual que configs/prioritized_sweeping.yml salvo
-# action_space: cone y transitions: 20000 (el presupuesto de DQN).
 # Hiperparámetros de Prioritized Sweeping (src/models/prioritized_sweeping.py). El problema,
 # los datos y el entorno están en configs/config.yml.
 # Como Dyna-Q aprende un modelo de las transiciones vividas, pero en vez de sortear pares

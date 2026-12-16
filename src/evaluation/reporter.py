@@ -3,6 +3,7 @@
 import csv
 from datetime import datetime
 from hashlib import sha256
+from importlib.metadata import PackageNotFoundError, version
 import json
 from pathlib import Path
 import platform
@@ -37,7 +38,13 @@ def code_provenance() -> dict:
 
 
 def runtime_metadata() -> dict:
-    return {"python": sys.version, "platform": platform.platform()}
+    dependencies = {}
+    for package in ("numpy", "scipy", "scikit-learn", "pandas", "openpyxl", "PyYAML"):
+        try:
+            dependencies[package] = version(package)
+        except PackageNotFoundError:
+            dependencies[package] = None
+    return {"python": sys.version, "platform": platform.platform(), "dependencies": dependencies}
 
 
 def create_run_directory(root: Path, label: str, name: str | None = None, now: datetime | None = None) -> Path:

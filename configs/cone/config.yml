@@ -1,11 +1,6 @@
-# EXPERIMENTO action_space: cone — los 4 modelos eligen libremente cualquier cono (como DQN),
-# con el mismo presupuesto (20000 transiciones) y la misma exploración (epsilon 0.3 constante,
-# gamma 1.0), para compararlos con las mismas acciones. Única diferencia que queda: DQN hace
-# además sus warmup: 1000 primeras transiciones al azar antes de entrenar la red.
+# Comparación de los cinco modelos con 20.000 transiciones y epsilon constante.
+# Ambas redes usan 1.000 transiciones de calentamiento dentro del presupuesto.
 #   python main.py experiments --config configs/cone/config.yml
-# Los YAML de los modelos son los de esta carpeta (configs/cone/<clave>.yml), no los de configs/.
-# Respecto de configs/ solo cambian, en los 3 tabulares, action_space: cone y transitions: 20000
-# (DQN ya los tenía), y name: cone en este archivo.
 
 # Configuración común a todos los modelos. Rutas relativas a la raíz del repositorio.
 # Los hiperparámetros de cada modelo viven en configs/cone/<clave>.yml, junto a este archivo.
@@ -14,7 +9,7 @@ data: data/processed/data.csv          # CSV estándar de bloques (id,x,y,z,valu
 solution: data/processed/solution.csv  # plan de referencia (order,id,period); null = sin referencia
 output: artifacts                      # carpeta de resultados: <output>/train, <output>/experiments, <output>/evaluate-plan
 name: cone                             # se agrega al nombre de la carpeta de resultados
-seeds: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]  # 10 semillas, las mismas para los 4 modelos
+seeds: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]  # 10 semillas, las mismas para los 5 modelos
 
 problem:                 # Variables del problema
   periods: 2
@@ -28,7 +23,7 @@ environment:             # Cómo MineEnv presenta el problema a los modelos que 
                          # finite: max_steps es regla de la tarea y los pasos restantes son parte del estado
 
 train: q_learning        # modelo del modo train (su YAML: configs/q_learning.yml)
-experiments: [q_learning, dyna_q, prioritized_sweeping, dqn]  # los 4 modelos, todos con action_space: cone
+experiments: [q_learning, dyna_q, prioritized_sweeping, dqn, double_dqn]  # los 5 modelos, todos con action_space: cone
                            # mismas seeds (un modelo determinista correría solo con la primera)
 
 tuning:                  # modo tuning por búsqueda aleatoria (aún no implementado); igual para todos los modelos

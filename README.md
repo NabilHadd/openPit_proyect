@@ -1,7 +1,7 @@
 # openPit_proyect
 
 Planificación de la extracción de una mina a cielo abierto con **Q-learning tabular**
-como línea base, comparado con Dyna-Q, Prioritized Sweeping y DQN.
+como línea base, comparado con Dyna-Q, Prioritized Sweeping, DQN y Double DQN.
 El agente recorre el modelo de bloques y decide qué bloques extraer para maximizar el
 VAN del plan, respetando las precedencias del talud. La formulación se basa en
 Quelopana & Navarra (2021).
@@ -19,14 +19,15 @@ el mineral está bajo estéril y ningún cono es rentable por sí solo.
 | `dyna_q` | `src/models/dyna_q.py` | Q-learning + modelo aprendido de las transiciones vividas: `planning_steps` actualizaciones simuladas por paso real, con pares sorteados | `transitions`; además `planning_updates` |
 | `prioritized_sweeping` | `src/models/prioritized_sweeping.py` | Como Dyna-Q, pero actualiza primero los pares de mayor \|error TD\| (> `theta`) y propaga hacia sus predecesores | `transitions`; además `planning_updates`, `queue_pushes` |
 | `dqn` | `src/models/dqn.py` | Q-learning con una red neuronal pequeña en vez de la tabla: la red recibe atributos del cono de cada acción, así que generaliza entre bloques; memoria de repetición y red objetivo | `transitions` (acciones de cono); además `updates` (de la red) |
+| `double_dqn` | `src/models/double_dqn.py` | La red online selecciona la acción siguiente y la red objetivo la evalúa | `transitions` y `updates`, como DQN |
 
-**Espacio de acciones (`action_space`, en el YAML de cada modelo).** Los cuatro modelos pueden
+**Espacio de acciones (`action_space`, en el YAML de cada modelo).** Los cinco modelos pueden
 recorrer la mina de dos formas:
 
-- `cursor` (por defecto en los tabulares): caminan con el cursor de 6 direcciones desde el
+- `cursor` (predeterminado en los constructores tabulares): caminan con el cursor de 6 direcciones desde el
   bloque inicial (réplica de Quelopana & Navarra); cada paso extrae el cono pendiente del
   bloque al que llega, y en el primer paso pueden detenerse sin extraer nada.
-- `cone` (por defecto en `dqn`): elección libre: cada acción extrae el cono completo de
+- `cone` (configurado en los cinco YAML de comparación): elección libre: cada acción extrae el cono completo de
   cualquier bloque cuyo cono pendiente quepa en la capacidad, sin cursor ni bloque inicial.
 
 Con `action_space: cone` los tabulares exploran igual que DQN, lo que permite compararlos con
@@ -35,7 +36,7 @@ el cono del bloque al que llega. Las transiciones solo se comparan entre modelos
 `action_space`. Con `planning_steps: 0`, Dyna-Q y Prioritized Sweeping son exactamente
 Q-learning, con cualquiera de los dos.
 
-`configs/cone/` deja listo ese experimento: los 4 modelos con `action_space: cone`, el mismo
+La comparación en `configs/cone/` incluye los cinco modelos con `action_space: cone`, el mismo
 presupuesto (20.000 transiciones), la misma exploración y 10 semillas:
 `python main.py experiments --config configs/cone/config.yml`.
 
@@ -51,14 +52,14 @@ están comentados en `configs/<clave>.yml`.
 
 ```
 .
-├── main.py                    # Punto de entrada: modos train, experiments y evaluate-plan
+├── main.py                    # Punto de entrada: modos train, experiments, milp y evaluate-plan
 ├── configs/                   # Un YAML + un módulo de lectura por tema (ver Configuración)
 │   ├── __init__.py            # PROJECT_ROOT, rutas y lectura estricta común
 │   ├── config.yml             # Común a todos los modelos: datos, problema, entorno, semillas, modelos a correr
 │   ├── config_settings.py
 │   ├── model_settings.py      # Lector genérico del YAML de cualquier modelo (params + distribuciones)
 │   ├── q_learning.yml         # Hiperparámetros de Q-learning y sus distribuciones (convención: <clave>.yml)
-│   ├── dyna_q.yml, prioritized_sweeping.yml, dqn.yml
+│   ├── dyna_q.yml, prioritized_sweeping.yml, dqn.yml, double_dqn.yml
 ├── environment.yml            # Entorno conda (Python 3.12)
 ├── data/                      # Datos (no se versionan, salvo los ejemplos)
 │   ├── raw/                   # Archivos de origen (p. ej. el Excel del cliente)
@@ -82,6 +83,7 @@ están comentados en `configs/<clave>.yml`.
 │   │   ├── q_learning.py      # Q-learning tabular (línea base): TabularQ sin planificación
 │   │   ├── dyna_q.py          # Dyna-Q: TabularQ + modelo aprendido y planificación uniforme
 │   │   ├── prioritized_sweeping.py  # Prioritized sweeping: TabularQ + cola de prioridades
+│   │   ├── double_dqn.py      # Selección online y evaluación con la red objetivo
 │   │   ├── dqn.py             # DQN: red pequeña sobre atributos del cono de cada acción
 │   │   └── exploration.py     # Curvas de epsilon (exploración)
 │   ├── training/
@@ -91,6 +93,7 @@ están comentados en `configs/<clave>.yml`.
 │       ├── metrics.py         # Verificador independiente de planes (factibilidad y VAN)
 │       ├── reporter.py        # report.json, planes CSV y trazabilidad
 │       ├── plots.py           # Curva de aprendizaje (SVG)
+│       ├── milp.py            # Óptimo por períodos con capacidad y precedencias
 │       ├── benchmark.py       # Óptimo exacto por máximo cierre (caso de 1 período, usado en tests)
 │       └── tiny_oracle.py     # Mina de 6 bloques con óptimo por enumeración (usado en tests)
 ├── tests/                     # Tests automatizados (unittest): test_estimator_contract.py revisa a todo
@@ -142,7 +145,14 @@ El YAML común usa rutas relativas al repositorio, semillas de 0 a 9, capacidad 
 bloques por período y descuento del 8 %. Los presupuestos y recorridos de evaluación
 están en el YAML de cada modelo. La solución de VAN 705.437 citada en el informe es
 la referencia del cliente. El reporte recalcula su VAN y verifica la factibilidad
-del plan. Una certificación de optimalidad requeriría una comprobación adicional.
+del plan. Para certificar el óptimo de forma independiente, ejecuta
+`python main.py milp --config configs/config.yml`. El modelo binario decide en qué período
+extraer cada bloque, como máximo una vez. Impone precedencias acumuladas, capacidad y
+alcanzabilidad, con descuento desde el período cero. El óptimo corresponde al problema
+minero, sin restricciones de movimiento del cursor ni límite de pasos del agente.
+El certificado en `artifacts/milp/` incluye la cota superior, la brecha y el VAN verificado
+de `plan.csv`. La solución del cliente se compara después de resolver. Con los 495 bloques
+del caso de dos períodos se obtuvo 705.436,518519 y brecha cero.
 
 `extract_solution` lee la solución pintada en la hoja `Resultado`, sea cual sea el tamaño de
 la grilla, y asigna a cada bloque el período de su color según la leyenda (Período 1 del
@@ -190,8 +200,44 @@ la cola, en unidades de VAN). `configs/dqn.yml`: `gamma`, `epsilon`, `epsilon_sc
 `replay_size`, `warmup` transiciones al azar antes de entrenar, `train_every`, `target_update`
 transiciones entre copias de la red objetivo).
 
-Configuración de referencia: `state: physical`, `horizon: external`, `alpha: 1`, `gamma: 1`,
-`epsilon: 0.5` con `epsilon_schedule: linear`, 100.000 transiciones.
+La comparación usa `cone`, horizonte externo, 20.000 transiciones y ε constante de 0,3.
+Para aislar el efecto de cada variante, copia la carpeta de configuración y cambia únicamente
+`initial_q` a `shared_waste` en los tabulares o `epsilon_schedule` a `linear` en todos.
+Mantén las semillas, datos, presupuesto y demás parámetros. El modo `experiments` rechaza
+mezclas de `cursor` y `cone` antes de entrenar.
+
+Para comparar solo las redes usa `experiments: [dqn, double_dqn]`. Tienen archivos YAML,
+carpetas y filas independientes. Comparten el entrenamiento y difieren en el cálculo
+del valor futuro. En Double DQN, si la mejor acción online vale cero o menos se usa STOP.
+Si la red online elige extraer, se conserva incluso una evaluación negativa de la red objetivo.
+STOP cuenta para el calendario de entrenamiento y sincronización. La primera actualización
+crea la red objetivo y después se copia en cada múltiplo de `target_update`.
+
+### Atributos económicos de DQN y Double DQN
+
+La configuración principal usa `feature_set: base`, que reproduce las diez entradas originales y es el valor
+predeterminado cuando se omite la clave. En `configs/cone/`, con `feature_set: economic`, las dos redes usan
+las mismas siete entradas adicionales. Los pesos de una variante requieren el mismo
+conjunto de atributos al volver a evaluar la política.
+
+| Columna | Información al evaluar la acción |
+|---|---|
+| 10 | Costo del estéril extraído que pertenece al cono de al menos un bloque de valor positivo alcanzable. Cada bloque se cuenta una vez. |
+| 11 | Costo del estéril extraído fuera de esos conos. Vale cero para un movimiento sin extracción. |
+| 12 | Valor del mineral que queda directamente accesible al retirar sus últimos predecesores. Excluye lo ya extraído y lo que ya era accesible. |
+| 13 | Fracción de capacidad libre tras la acción. Avanzar de período la restablece. |
+| 14 | Capacidad adicional que exigiría extraer todo el mineral pendiente y sus predecesores, en unidades de capacidad por período. |
+| 15 | Valor del mineral accesible que cabe individualmente en la capacidad restante del período resultante. |
+| 16 | Pérdida estimada por postergar el mineral accesible que antes cabía y ahora queda desplazado. En el último período se pierde todo su valor. |
+
+Las entradas monetarias se descuentan y normalizan por el valor positivo alcanzable.
+Las columnas 13 y 14 valen cero sin límite de capacidad. La demanda de la columna 14
+considera la unión de los conos pendientes. Las columnas 15 y 16 evalúan cada oportunidad
+por separado, sin garantizar que todas quepan juntas. Al avanzar de período se estima el
+costo de diferir un período las oportunidades actuales. En modo cursor la accesibilidad
+se refiere a las precedencias físicas, con independencia de la distancia de movimiento.
+Estos atributos usan solo el estado y los datos de la mina. Las acciones legales, las
+recompensas y la selección del mejor plan conservan sus reglas.
 
 ## Ejecución
 
@@ -246,14 +292,35 @@ Contenido de `report.json` (uno por modelo):
   (`reference`). En el resumen, `cost_to_reference_mean` y `_std` promedian **solo** las
   semillas que la alcanzaron (`reached_reference`); los valores por semilla están en
   `cost_to_reference_by_seed`.
-- `seed-<n>/`: los archivos de cada modelo (por defecto, `plan.csv`). En Q-learning:
+- `seed-<n>/`: los archivos de cada modelo (por defecto, `plan.csv`). En los cinco modelos:
   - `best_observed.csv`: mejor plan observado durante el entrenamiento (el plan entregado).
   - `policy_best.csv`: mejor plan construido con la política aprendida.
   - `training.json`: historial de episodios y detalle de cada recorrido de evaluación,
     con el plan completo, su VAN, factibilidad y motivo de término. Un plan vacío tiene
     la lista `plan.extractions` vacía.
   - `q-table.json`: tabla Q para los modelos tabulares.
-  - `training.svg`: curva de aprendizaje.
+  - `training.svg` muestra los episodios, el mejor plan desde cero (incluidas las mejoras
+    dentro del episodio) y el VAN medio de la política por transiciones.
+  - `checkpoint.json` guarda los parámetros y los pesos de inferencia de la política con
+    mayor VAN medio entre las evaluaciones. En empate se conserva la primera. Para las redes
+    se guardan matrices y sesgos por capa con ReLU oculta y salida lineal. Las listas vacías
+    representan Q inicial cero. Para los tabulares se guarda la tabla con su inicialización.
+    Este archivo permite recuperar la política y excluye el optimizador y la memoria de replay.
+
+El monitor evalúa al 20, 40, 60, 80 y 100 % del presupuesto (redondeo hacia abajo,
+sin repetir pasos), en otro simulador y con los mismos desempates por semilla y recorrido.
+En `training.json`, `trace` registra mejoras y `policy_evaluations` incluye el VAN, los
+recorridos negativos, Q medio y el error TD absoluto medio de las actualizaciones desde
+la evaluación anterior, en unidades de VAN. En redes se registra también la última pérdida
+en escala normalizada. Los tiempos incluyen las evaluaciones, sus pasos quedan fuera del presupuesto.
+
+En `summary.csv`, `score_mean` mide la entrega y `best_observed_mean` el mejor plan observado.
+Por diseño coinciden en los cinco modelos. `policy_final_mean` mide la política final sin piso
+y `policy_checkpoint_mean` la mejor media seleccionada durante el entrenamiento. Esta última
+está sujeta a sesgo de selección. En `report.json`, `delivered.periods` y
+`diagnostics.policy.best_periods` detallan la entrega y el mejor recorrido final. El
+mineral se cuenta por valor positivo y el estéril por valor no positivo. `runtime.dependencies`
+identifica las versiones instaladas.
 
 En Q-learning, el presupuesto (`cost_unit`) son las transiciones reales; `cost` también
 reporta `simulator_calls` (llamadas a la transición del entorno; no cuentan las consultas

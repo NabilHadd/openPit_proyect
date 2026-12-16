@@ -1,5 +1,3 @@
-# EXPERIMENTO action_space: cone (ver configs/cone/config.yml). Igual que configs/dyna_q.yml salvo
-# action_space: cone y transitions: 20000 (el presupuesto de DQN).
 # Hiperparámetros de Dyna-Q (src/models/dyna_q.py). El problema, los datos y el entorno están
 # en configs/config.yml; aquí solo va cómo aprende el modelo.
 # Dyna-Q = Q-learning + un modelo APRENDIDO de las transiciones vividas: después de cada paso
