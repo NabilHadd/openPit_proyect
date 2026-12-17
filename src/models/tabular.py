@@ -148,6 +148,34 @@ class PolicyRollout:
     unseen_state_decisions: int
 
 
+@dataclass(frozen=True)
+class TabularRollout(PolicyRollout):
+    stop_reason: str | None
+
+
+def policy_summary(rollouts: tuple[TabularRollout, ...]) -> dict:
+    values = [r.evaluation.npv for r in rollouts]
+    decisions = sum(r.steps for r in rollouts)
+    empty = sum(not r.plan.extractions for r in rollouts)
+    return {
+        "rollouts": len(values),
+        "npv_mean": mean(values),
+        "npv_min": min(values),
+        "npv_max": max(values),
+        "profitable_rollouts": sum(value > 0 for value in values),
+        "negative_rollouts": sum(value < 0 for value in values),
+        "empty_rollouts": empty,
+        "empty_rate": empty / len(values),
+        "immediate_stops": sum(r.end == STOP and r.steps == 1 for r in rollouts),
+        "ends": dict(Counter(r.end for r in rollouts)),
+        "stop_reasons": dict(Counter(r.stop_reason for r in rollouts if r.stop_reason)),
+        "tie_decisions": sum(r.tie_decisions for r in rollouts) / decisions,
+        "all_zero_decisions": sum(r.all_zero_decisions for r in rollouts) / decisions,
+        "unseen_state_decisions": sum(r.unseen_state_decisions for r in rollouts) / decisions,
+        "episode_cap_rollouts": sum(r.end == "episode_cap" for r in rollouts),
+    }
+
+
 class TabularQ(MineEstimator):
     """Subclasses define __init__ with every field of their params dataclass plus random_state."""
     name = "spatial-cone-tabular"
@@ -166,6 +194,8 @@ class TabularQ(MineEstimator):
         self.monitor_ = PolicyMonitor(instance, self.action_space, self.transitions)
         best = self._start_trace(instance, self._counters(0, env))
         visited, pairs = set(), Counter()
+        self.first_profitable_prefix_ = None
+        self.first_profitable_episode_ = None
 
         def rollout(evaluation_env, index):
             return self._policy_rollout(evaluation_env, instance, visited, index)
@@ -193,8 +223,20 @@ class TabularQ(MineEstimator):
                     total += reward
                     if self._offer(self._counters(transitions, env), total):
                         best = total, env.plan, episode, steps
+                        if self.first_profitable_prefix_ is None:
+                            self.first_profitable_prefix_ = {
+                                "episode": episode, "step": steps, "transition": transitions,
+                                "npv": checked_evaluation(instance, env.plan).npv,
+                            }
                 if transitions in self.monitor_.points:
                     self.policy_ = self.monitor_.evaluate(self, transitions, rollout)
+                    self.stop_policy_ = tuple(
+                        self._policy_rollout(self.monitor_.env, instance, visited, index, stop_on_tie=True)
+                        for index in range(self.policy_rollouts)
+                    )
+                    record = self.monitor_.history[-1]
+                    record["policy"] = policy_summary(self.policy_)
+                    record["stop_policy"] = policy_summary(self.stop_policy_)
                 state, actions = following, next_actions
             final = checked_evaluation(instance, env.plan)
             if not same_value(total, final.npv):
@@ -202,6 +244,11 @@ class TabularQ(MineEstimator):
             end = env.termination_reason if state.terminal else (
                 "budget" if transitions == self.transitions else "episode_cap")
             history.append(EpisodeRecord(episode, steps, final.npv, end))
+            if state.terminal and final.npv > 0 and self.first_profitable_episode_ is None:
+                self.first_profitable_episode_ = {
+                    "episode": episode, "step": steps, "transition": transitions,
+                    "npv": final.npv, "end": end,
+                }
 
         violations = q_bound_violations(self, instance.mine)
         if violations:
@@ -218,6 +265,15 @@ class TabularQ(MineEstimator):
         self.unique_states_ = len(visited)
         self.unique_pairs_ = len(pairs)
         self.pairs_visited_once_ = sum(count == 1 for count in pairs.values())
+        self.pair_reuse_ = {
+            "revisited_pairs": len(pairs) - self.pairs_visited_once_,
+            "repeat_transitions": transitions - len(pairs),
+            "repeat_rate": (transitions - len(pairs)) / transitions,
+            "visits_per_pair": transitions / len(pairs),
+            "max_visits": max(pairs.values()),
+            "pairs_with_2_to_5_visits": sum(2 <= count <= 5 for count in pairs.values()),
+            "pairs_with_6_plus_visits": sum(count >= 6 for count in pairs.values()),
+        }
         return self
 
     def predict(self, instance: MineInstance) -> Plan:
@@ -229,28 +285,28 @@ class TabularQ(MineEstimator):
 
     def diagnostics(self) -> dict:
         check_is_fitted(self, "best_observed_")
-        decisions = sum(r.steps for r in self.policy_)
-        values = [r.evaluation.npv for r in self.policy_]
         best = self.best_observed_
         return {
             "training": {"transitions": self.n_transitions_, "episodes": len(self.history_),
+                         "first_profitable_prefix": self.first_profitable_prefix_,
+                         "first_profitable_episode": self.first_profitable_episode_,
+                         "pair_reuse": self.pair_reuse_,
                          "episode_ends": dict(sorted(Counter(e.end for e in self.history_).items())),
                          "unique_states": self.unique_states_, "unique_pairs": self.unique_pairs_,
                          "pairs_visited_once": self.pairs_visited_once_ / self.unique_pairs_},
             "best_checkpoint": self.monitor_.best,
             "best_observed": {"npv": best.evaluation.npv, "episode": best.episode, "step": best.step,
                               "blocks": len(best.plan.extractions)},
-            "policy": {"rollouts": len(values), "npv_mean": mean(values), "npv_min": min(values),
-                       "npv_max": max(values),
-                       "tie_decisions": sum(r.tie_decisions for r in self.policy_) / decisions,
-                       "all_zero_decisions": sum(r.all_zero_decisions for r in self.policy_) / decisions,
-                       "unseen_state_decisions": sum(r.unseen_state_decisions for r in self.policy_) / decisions,
-                       "episode_cap_rollouts": sum(r.end == "episode_cap" for r in self.policy_)},
+            "policy": policy_summary(self.policy_),
+            "stop_policy": policy_summary(self.stop_policy_),
         }
 
     def save_artifacts(self, folder: Path) -> None:
         check_is_fitted(self, "best_observed_")
-        self.monitor_.save(self, Path(folder))
+        self.monitor_.save(self, Path(folder), extra_history={
+            "stop_policy_rollouts": [asdict(r) for r in self.stop_policy_],
+            "training": self.diagnostics()["training"],
+        })
         write_json(Path(folder) / "q-table.json", q_table_payload(self))
 
     def policy_weights(self):
@@ -354,20 +410,31 @@ class TabularQ(MineEstimator):
         self.n_updates_ += 1
         return updated
 
-    def _policy_rollout(self, env: MineEnv, instance: MineInstance, visited: set, rollout: int) -> PolicyRollout:
+    def _policy_rollout(self, env: MineEnv, instance: MineInstance, visited: set, rollout: int,
+                        *, stop_on_tie: bool = False) -> TabularRollout:
         rng = random.Random(f"{self.random_state}:policy:{rollout}")  # never touches the training RNG
         state = env.reset()
         steps = ties = zeros = unseen = 0
+        stop_reason = None
         while not state.terminal and steps < instance.environment.max_steps:
             actions = env.available_actions()
             best = self.best_actions(state, actions)
             ties += len(best) > 1
             zeros += all(self.value(state, a) == 0 for a in actions)
             unseen += self.state_key(state) not in visited
-            state, _, _ = env.step(rng.choice(best))
+            action = STOP if stop_on_tie and STOP in best else rng.choice(best)
+            if action == STOP:
+                if len(actions) == 1:
+                    stop_reason = "forced"
+                elif len(best) == 1:
+                    stop_reason = "strict_best"
+                else:
+                    stop_reason = "priority_tie" if stop_on_tie else "random_tie"
+            state, _, _ = env.step(action)
             steps += 1
         end = env.termination_reason if state.terminal else "episode_cap"
-        return PolicyRollout(rollout, env.plan, checked_evaluation(instance, env.plan), steps, end, ties, zeros, unseen)
+        return TabularRollout(rollout, env.plan, checked_evaluation(instance, env.plan), steps, end,
+                              ties, zeros, unseen, stop_reason)
 
 
 def q_bound_violations(model: TabularQ, mine: Mine) -> list[dict]:

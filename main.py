@@ -124,11 +124,16 @@ def model_report(mode: str, config: RunConfig, instance: MineInstance, key: str,
             policy = run.estimator.policy_
             best = max(policy, key=lambda rollout: rollout.evaluation.npv)
             row["diagnostics"]["policy"]["best_periods"] = period_breakdown(instance, best.plan)
+            if "stop_policy" in row["diagnostics"]:
+                best_stop = max(run.estimator.stop_policy_, key=lambda r: r.evaluation.npv)
+                row["diagnostics"]["stop_policy"]["best_periods"] = period_breakdown(instance, best_stop.plan)
     if all("best_checkpoint" in row["diagnostics"] for row in rows):
         diagnostics = [row["diagnostics"] for row in rows]
         summary["best_observed_mean"] = mean(d["best_observed"]["npv"] for d in diagnostics)
         summary["policy_final_mean"] = mean(d["policy"]["npv_mean"] for d in diagnostics)
         summary["policy_checkpoint_mean"] = mean(d["best_checkpoint"]["npv_mean"] for d in diagnostics)
+        if all("stop_policy" in d for d in diagnostics):
+            summary.update(tabular_summary(diagnostics))
     reference = None
     if reference_file is not None:
         reference, witness = plan_report(instance, load_solution(reference_file, instance.mine))
@@ -173,10 +178,34 @@ def run_train(config: RunConfig) -> Path:
     return directory
 
 
+def tabular_summary(diagnostics: list[dict]) -> dict:
+    training = [d["training"] for d in diagnostics]
+    result = {
+        "stop_policy_mean": mean(d["stop_policy"]["npv_mean"] for d in diagnostics),
+        "policy_empty_rate": mean(d["policy"]["empty_rate"] for d in diagnostics),
+        "stop_policy_empty_rate": mean(d["stop_policy"]["empty_rate"] for d in diagnostics),
+        "repeat_transition_rate": mean(t["pair_reuse"]["repeat_rate"] for t in training),
+        "single_visit_pair_rate": mean(t["pairs_visited_once"] for t in training),
+    }
+    for event in ("first_profitable_prefix", "first_profitable_episode"):
+        hits = [t[event]["transition"] for t in training if t[event] is not None]
+        result[f"{event}_seeds"] = len(hits)
+        result[f"{event}_transition_mean"] = mean(hits) if hits else None
+    return result
+
+
+TABULAR_COLUMNS = (
+    "stop_policy_mean", "policy_empty_rate", "stop_policy_empty_rate",
+    "first_profitable_prefix_seeds", "first_profitable_prefix_transition_mean",
+    "first_profitable_episode_seeds", "first_profitable_episode_transition_mean",
+    "repeat_transition_rate", "single_visit_pair_rate",
+)
+
 SUMMARY_COLUMNS = ("model", "status", "seeds", "score_mean", "score_std", "ci95_low", "ci95_high",
                    "gap_percent_mean", "reached_reference", "cost_unit", "cost_to_reference_mean",
                    "cost_to_reference_std", "cost_to_best_mean", "cost_to_best_std", "cost_spent_mean",
                    "best_observed_mean", "policy_final_mean", "policy_checkpoint_mean",
+                   *TABULAR_COLUMNS,
                    "seconds", "params", "error")
 
 
@@ -198,6 +227,7 @@ def summary_row(entry: dict) -> dict:
     n = len(entry["seeds"]) if entry["status"] == "ok" else None
     reached = summary.get("reached_reference")
     return {"model": entry["model"], "status": entry["status"], "seeds": n,
+            **{name: summary.get(name) for name in TABULAR_COLUMNS},
             "best_observed_mean": summary.get("best_observed_mean"),
             "policy_final_mean": summary.get("policy_final_mean"),
             "policy_checkpoint_mean": summary.get("policy_checkpoint_mean"),

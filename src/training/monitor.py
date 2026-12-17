@@ -52,11 +52,12 @@ class PolicyMonitor:
             self.weights = model.policy_weights()
         return policies
 
-    def save(self, model, folder: Path):
+    def save(self, model, folder: Path, *, extra_history=None):
         best_final = max(model.policy_, key=lambda rollout: rollout.evaluation.npv)
         write_plan_csv(folder / "best_observed.csv", model.best_observed_.plan)
         write_plan_csv(folder / "policy_best.csv", best_final.plan)
         write_json(folder / "training.json", {
+            **(extra_history or {}),
             "trace": model.trace_,
             "policy_evaluations": self.history,
             "episodes": [asdict(episode) for episode in model.history_],

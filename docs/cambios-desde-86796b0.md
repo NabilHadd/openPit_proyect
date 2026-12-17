@@ -6,6 +6,10 @@ El punto de partida es el commit `86796b0`. Este documento explica qué cambió 
 
 ## Resumen para el equipo
 
+La [sección 10](#f1-f4) documenta las cuatro prioridades implementadas en los tabulares. En el piloto de 495 bloques, STOP prioritario evitó pérdidas porque los tres modelos se abstuvieron de extraer en todos los recorridos.
+
+La [sección 9](#estudio-tabulares) registra las pruebas puntuales E1–E8 sobre `c1dfc1a`, las conclusiones de H1–H6 y las propuestas de implementación. Los resultados de esa sección corresponden a variantes temporales.
+
 | Pregunta | Resultado | Implicación |
 |---|---|---|
 | ¿Era correcto el VAN de 705.437 del cliente? | El optimizador certificó **705.436,52** con brecha cero. | Podemos medir cuánto pierde cada plan respecto del óptimo para esta instancia. |
@@ -486,3 +490,207 @@ Los reportes locales utilizados están bajo `artifacts/reports/` y Git los ignor
 
 **Código de referencia**
  [entorno](../src/envs/mine_env.py), [verificación del VAN](../src/evaluation/metrics.py), [tabulares](../src/models/tabular.py), [Dyna-Q](../src/models/dyna_q.py), [Prioritized Sweeping](../src/models/prioritized_sweeping.py), [DQN](../src/models/dqn.py), [Double DQN](../src/models/double_dqn.py), [monitor de políticas](../src/training/monitor.py) y [MILP](../src/evaluation/milp.py).
+
+<a id="estudio-tabulares"></a>
+
+## 9. Investigación puntual E1–E8 sobre los modelos tabulares de `c1dfc1a`
+
+**Pregunta.** ¿Qué impide que el agente encuentre una secuencia rentable, aprenda a valorarla y se detenga a tiempo? Son tres resultados distintos. Un VAN entregado de cero puede ocultar tanto una política que decide abstenerse como otra que insiste en extraer con pérdidas.
+
+### Diseño y controles
+
+Se partió de [la configuración principal](../configs/config.yml) de `main`, con semillas 0, 1 y 2, 20.000 transiciones por entrenamiento, 20 recorridos finales, ε constante de 0,3, γ = 1, α = 1, Q inicial cero y conos completos salvo las variaciones indicadas. Las tablas presentan medias entre semillas. Cada semilla cuenta una vez aunque sus 20 recorridos sean idénticos.
+
+Se repitió la base de Q-learning, Dyna-Q y Prioritized Sweeping. E1–E6 aíslan cambios en Q-learning. E7 y E8 incluyen los tres modelos. Los ensayos usaron scripts temporales y los métodos del commit. Se aceleró el conteo de bloques pendientes con máscaras binarias, conservando el orden de acciones. La lista coincidió con el entorno original en 500 pasos por escenario y las tres bases reprodujeron los indicadores de la sección 4. El verificador del proyecto evaluó los planes. La referencia MILP se calculó por separado.
+
+**Control de información.** La rama descartada `experimento-rollback` usaba el signo del valor del bloque para decidir qué ofrecer y podía anticipar la recompensa de cada cono. En estos ensayos se conservaron todos los objetivos físicamente factibles. Las variantes usaron geometría, precedencias, capacidad, acciones realizadas, visitas y recompensas ya observadas. Los únicos ensayos con experiencia facilitada o transferida están identificados en E7 y E8. Las redes del commit sí reciben atributos económicos anticipados, incluso con diez entradas. Compararlas directamente con estas tablas no aísla el efecto de la arquitectura.
+
+### Comparación sobre 495 bloques y dos períodos
+
+**Las 39 ejecuciones correspondientes a esta tabla entregaron el plan vacío.** La columna de política muestra las pérdidas que el plan vacío evita. La frecuencia de una sola visita se calcula entre los pares estado–acción distintos observados en el entorno, excluyendo las actualizaciones simuladas.
+
+| Variante | Estados distintos | Pares con una visita | VAN medio de política | Con STOP prioritario |
+|---|---:|---:|---:|---:|
+| Q-learning base | 17.155 | 98,25 % | 0 | 0 |
+| Dyna-Q base | 17.008 | 98,16 % | 0 | 0 |
+| Prioritized Sweeping base | 17.016 | 98,13 % | 0 | 0 |
+| E1 · Cuatro regiones | 15.800 | 97,70 % | 0 | 0 |
+| E2 · Frontera exacta | 17.155 | 98,25 % | 0 | 0 |
+| E3 · Acciones menos visitadas | 18.043 | 99,20 % | −2.503.916 | 0 |
+| E4 · α = 0,1 | 17.120 | 98,24 % | 0 | 0 |
+| E4 · α = 0,3 | 17.153 | 98,25 % | 0 | 0 |
+| E4 · α = 0,5 | 17.167 | 98,26 % | 0 | 0 |
+| E5 · Q inicial = 1 | 17.510 | 98,20 % | 0 | 0 |
+| E5 · Q inicial = 100.000 † | 17.506 | 98,14 % | 0 | 0 |
+| E5 · Q inicial = 1.000.000 † | 17.578 | 97,99 % | −10.622.863 | −10.622.863 |
+| E6 · Q(λ), α = 0,3 y λ = 0,8 | 16.887 | 98,46 % | 0 | 0 |
+
+† Resultados de diagnóstico fuera del contrato de la base. El código habitual aborta si encuentra una Q aprendida superior al valor positivo aún disponible. Para medir el fallo se registraron las infracciones en memoria y se dejó terminar el diagnóstico. Se mantuvo la verificación de factibilidad y VAN de los planes. Estas dos configuraciones se excluyen de las candidatas.
+
+#### E1 · Agrupación espacial por regiones
+
+Se sustituyó la lista exacta de bloques por los conteos extraídos en cuatro regiones, separadas por X = 5 e Y = 5, conservando período y capacidad usada. Se enumeraron además las segundas extracciones posibles. De 11.110 combinaciones agrupadas de estado y acción, 1.280 produjeron recompensas distintas y 24 cambiaron de signo. Con diez bloques retirados en el primer cuadrante, el cono 332 podía valer entre −978.431 y +97.504 según los bloques que faltaran.
+
+**Conclusión E1.** Reducir los estados en cerca de un 8 % apenas aumentó la repetición. El conteo regional pierde la identidad de los predecesores compartidos y puede enseñar valores contradictorios.
+
+#### E2 · Frontera física exacta
+
+La clave guardó período, capacidad usada y todos los bloques pendientes alcanzables cuyos predecesores ya se habían retirado. Se mantuvo la elección de conos completos. La frontera describe los mínimos del conjunto pendiente. En este grafo de precedencias, todos los demás pendientes descienden de alguno de esos mínimos. Por eso la frontera exacta permite reconstruir el conjunto pendiente.
+
+**Conclusión E2.** La frontera conservó los resultados de la base, incluido el número de estados. Cambiar cómo se codifica el mismo estado físico no genera oportunidades adicionales de reutilizar Q.
+
+#### E3 · Exploración por frecuencia de acciones
+
+En la rama exploratoria de ε = 0,3 se sorteó entre las acciones legales menos ejecutadas en todo el entrenamiento, excluyendo STOP salvo parada obligatoria. Se contaron también las elecciones por explotación. La regla incluyó el avance de período y nunca consultó el valor geológico.
+
+**Conclusión E3.** Se visitaron más estados, pero el 99,20 % de los pares solo apareció una vez. Buscar variedad de acciones no aseguró repetir secuencias útiles. E8 contuvo las pérdidas sin producir ganancias.
+
+#### E4 · Tasa de aprendizaje
+
+Se comparó α = 1 con 0,1, 0,3 y 0,5. Al partir de cero, cualquier α positivo deja negativa la estimación de una primera extracción con recompensa negativa y estimación futura nula. Una acción desconocida sigue valiendo cero.
+
+**Conclusión E4.** Atenuar la primera pérdida cambia la magnitud de Q, pero conserva su posición por debajo de las alternativas desconocidas. Ningún valor probado resolvió por sí solo el problema de exploración.
+
+#### E5 · Inicialización optimista uniforme
+
+Se asignó el mismo valor inicial a todas las acciones desconocidas salvo STOP, que conservó cero. Se probaron 1, 100.000 y 1.000.000 en unidades de VAN. En las tres semillas se contaron, respectivamente, 0, 141 y 3.152 entradas aprendidas que excedían la cota física al cierre.
+
+**Conclusión E5.** Un optimismo débil no produjo planes rentables. Los dos niveles altos incumplieron el control de Q. La cota se usó únicamente para auditar resultados. Usarla para ajustar Q antes de actuar revelaría información económica que el agente base desconoce.
+
+#### E6 · Trazas de elegibilidad
+
+Se aplicó Q(λ) de Watkins con trazas de reemplazo, α = 0,3, γ = 1 y λ = 0,8. El error TD actualizó los pares recientes, reduciendo su peso a cada paso. Las trazas se cortaron al elegir una acción fuera del máximo o empezar otro episodio. El control directo fue E4 con α = 0,3.
+
+**Conclusión E6.** Con y sin trazas, entrega y política quedaron en cero. Acelerar la propagación de recompensas no garantiza que aparezca una secuencia rentable entre las experiencias observadas.
+
+### E7 · Escala, dificultad y aprendizaje progresivo
+
+Se usaron tres problemas sintéticos de un período con capacidad de tres bloques. El bloque 1 cuesta 10 y permite acceder a los bloques 2 y 3, de valor 7 cada uno. Los demás cuestan 10 y no abren acceso a otros bloques. Cualquier primera extracción pierde dinero, incluso un cono que combina el costo de 10 y un ingreso de 7. Extraer ambos objetivos comparte el costo y deja 4. Al ampliar la mina se agregan alternativas improductivas, manteniendo la ruta y su rentabilidad.
+
+Además se usó la hoja «105 Bloques» del archivo sin restricción, con superficie en Z máxima, un período, sin límite de capacidad ni descuento. Sus 31 bloques superficiales de valor positivo permiten obtener ganancias desde la primera decisión. Este escenario cambia varias condiciones a la vez.
+
+| Escenario desde cero | Óptimo MILP | Q-learning | Dyna-Q | Prioritized Sweeping |
+|---|---:|---:|---:|---:|
+| 6 bloques sintéticos | 4 | 3/3 | 3/3 | 3/3 |
+| 24 bloques sintéticos | 4 | 3/3 | 3/3 | 3/3 |
+| 96 bloques sintéticos | 4 | 1/3 | 1/3 | 1/3 |
+| 105 bloques sin restricción | 336.000 | 3/3 | 3/3 | 3/3 |
+| 495 bloques, dos períodos | 705.436,52 | 0/3 | 0/3 | 0/3 |
+
+Cada celda indica semillas que alcanzaron el óptimo en la entrega. El recuento de semillas cuya política media alcanzó el óptimo fue el mismo. En 96 bloques solo lo consiguió la semilla 2 en los tres modelos. El VAN medio fue 1,33. Los casos de 96 y 105 muestran por qué el tamaño por sí solo no define la dificultad.
+
+**Entrenamiento por etapas.** Se repartieron las 20.000 decisiones entre 6, 24 y 96 bloques (5.000, 5.000 y 10.000). En cada etapa se reinició el entorno y se copió únicamente la tabla Q. La memoria de planificación y el historial de mejores planes empezaron vacíos. Se repitió la prueba trasladando el costo compartido y los dos objetivos a los identificadores 94, 95 y 96 en la etapa final. El óptimo se mantiene por equivalencia de las precedencias y valores.
+
+| Entrenamiento para 96 bloques | Acciones útiles originales | Acciones útiles trasladadas |
+|---|---:|---:|
+| Desde cero, 20.000 decisiones | 1/3 | 1/3 |
+| Por etapas, 20.000 decisiones totales | 3/3 | 0/3 |
+
+Los tres modelos obtuvieron los mismos recuentos. El resultado de cada modelo se expresa sobre sus tres semillas, sin tratar algoritmos con semillas coincidentes como réplicas adicionales.
+
+Con los objetivos trasladados, el control desde cero de solo 10.000 decisiones también dio 0/3 en cada modelo. Por tanto, no se puede atribuir el fracaso a un efecto perjudicial de copiar la tabla. El menor tiempo disponible en la mina final es otra explicación compatible.
+
+**Conclusión E7.** Los algoritmos resuelven inversiones diferidas en instancias pequeñas. El aprendizaje por etapas ayuda si se conserva la correspondencia entre acciones. Al cambiarla, no se observó transferencia útil. Una tabla que memoriza identificadores puede rendir bien en expansiones del mismo problema y fallar ante otra distribución.
+
+### E8 · Parar en empates durante la evaluación
+
+Se evaluó cada tabla final con la misma secuencia de semillas de recorrido. Si STOP empataba en el máximo se elegía STOP. Los máximos estrictamente positivos conservaron el desempate aleatorio. No se modificaron el entrenamiento, la recompensa ni los planes ya encontrados.
+
+En las bases de 495 bloques la media permaneció en cero. Para E3 pasó de −2.503.916 a cero. Con Q inicial de un millón siguió en −10.622.863 porque STOP no puede desplazar estimaciones positivas.
+
+**Prueba separada de cierre.** En la semilla 0 se presentaron cuatro veces las transiciones de la ruta conocida de la sección 4 (138, 251, avanzar, 136, STOP). Se realizaron 20 recorridos finales por modelo y por regla. Los tres algoritmos obtuvieron el mismo resultado.
+
+| Regla de evaluación | VAN medio por modelo | Recorridos rentables por modelo |
+|---|---:|---:|
+| Desempate aleatorio | −13.244.260 | 0/20 |
+| STOP prioritario | 633.309 | 20/20 |
+
+**Conclusión E8.** La regla conserva una ganancia cuando el agente ya sabe llegar a ella y considera que continuar vale cero. La ruta se proporcionó expresamente para aislar la parada. Estos 20 aciertos no demuestran descubrimiento autónomo ni garantizan protección ante una Q positiva errónea.
+
+### Interpretación de las hipótesis
+
+| Hipótesis | Evidencia y límite | Decisión sugerida |
+|---|---|---|
+| H1 · Fragmentación | La clave exacta casi nunca se repite. E1 mezcla recompensas incompatibles y E2 conserva la fragmentación. | Probar una descripción local por acción que distinga los predecesores aún pendientes. |
+| H2 · Exploración | E3 amplió la cobertura global y aumentó la proporción de pares visitados una sola vez. | Medir cuántas secuencias útiles se vuelven a visitar y contrastar con exploración uniforme. |
+| H3 · Propagación | La ruta conocida se aprende, pero E6 tampoco consiguió descubrir un plan rentable. | Separar la medición del primer hallazgo y la capacidad posterior de reproducirlo. |
+| H4 · Penalización inicial | E4 mantiene negativas las primeras actualizaciones. E5 puede producir sobreestimaciones físicamente imposibles. | Mantener los valores base y el control de cotas. |
+| H5 · Conos | E7 resolvió casos pequeños con conos. E1–E8 no aislaron la granularidad de la acción. | Conservar los conos como referencia. Sigue abierta su idoneidad para una máquina concreta. |
+| H6 · Parada | E8 separó el fallo de cierre del fallo de búsqueda. | Evaluar STOP como variante independiente y contar también las abstenciones. |
+
+### Riesgo de repetir el experimento descartado
+
+**No se usó el valor real de los bloques pendientes para filtrar objetivos, orientar la exploración ni inicializar Q.** Las regiones y la frontera suponen que se conoce la geometría. Esa información deberá corresponder al mapa disponible al decidir. Los datos del simulador y las recompensas siguen siendo deterministas.
+
+Otros dos atajos pueden inflar la interpretación del desempeño. En E7 conservar los identificadores permite reutilizar una ruta memorizada. En E8 se entregó deliberadamente una ruta rentable para medir la parada. Ambos resultados deben presentarse separados de la búsqueda desde cero. Tampoco corresponde atribuir a la arquitectura toda diferencia con DQN, cuyas entradas base anticipan valores económicos de los conos.
+
+### Propuestas al concluir el estudio E1–E8
+
+| Prioridad | Característica propuesta | Condición para adoptarla |
+|---|---|---|
+| P0 | Registrar primera trayectoria rentable, VAN de política, frecuencia de plan vacío y motivo de parada. | Distinguir una política que se abstiene de una que genera ganancias. |
+| P0 | Incluir una evaluación paralela con STOP prioritario, conservando la original. | Reducir pérdidas sin sacrificar recorridos positivos en semillas reservadas. Nunca recortar pérdidas ya incurridas. |
+| P0 | Comparar modelos con las mismas observaciones y una referencia aleatoria con idénticas acciones legales. | Asegurar que modificar valores aún ocultos no cambie la decisión previa a observarlos. |
+| P1 | Probar atributos físicos locales por acción, como volumen pendiente, profundidad, accesos compartidos y capacidad restante. | Mejorar la política completa frente a la base en escenarios nuevos y medir cuándo estados agrupados exigen decisiones opuestas. |
+| P1 | Ensayar aprendizaje progresivo con posiciones y valores variables, reservando minas completas para evaluación. | Superar el entrenamiento desde cero tanto a igual presupuesto total como a igual tiempo en la instancia final. |
+
+Las dos primeras filas se concretan en F1–F4. Las demás propuestas quedan para revisión. Los ensayos no justifican activar por defecto agrupación regional, exploración global por frecuencia, optimismo uniforme ni trazas. La muestra de tres semillas sirve para diagnosticar mecanismos y no establece estabilidad estadística ni rendimiento en operación real.
+
+<a id="f1-f4"></a>
+
+## 10. F1–F4 · Evaluación y diagnóstico de los tres tabulares
+
+Q-learning, Dyna-Q y Prioritized Sweeping generan estos indicadores automáticamente en `train` y `experiments`. El [modelo tabular](../src/models/tabular.py) registra las decisiones, el [monitor](../src/training/monitor.py) guarda los recorridos por semilla y [main.py](../main.py) agrega las métricas. Las columnas exclusivas de tablas quedan vacías para las redes.
+
+### F1 · STOP prioritario en una segunda evaluación
+
+En cada punto de evaluación se recorre dos veces la misma tabla Q, con la misma semilla por recorrido. `policy` conserva el desempate aleatorio original. `stop_policy` prioriza STOP cuando está entre las mejores acciones. Si hay un máximo positivo, ambas reglas mantienen el desempate aleatorio entre máximos. La prioridad se aplica únicamente al evaluar. La política original sigue seleccionando el checkpoint y `predict()` entrega el mejor plan observado durante el entrenamiento.
+
+Comparar `policy_final_mean` y `stop_policy_mean` en `summary.csv`. En `training.json`, `policy_evaluations` registra ambas evaluaciones periódicas. Los recorridos finales se guardan en `policy_rollouts` y `stop_policy_rollouts`.
+
+**Conclusión F1.** Permite medir el efecto de detenerse ante un empate sin alterar las decisiones de entrenamiento. Una Q positiva equivocada puede seguir causando pérdidas.
+
+### F2 · Primer hallazgo y primer cierre rentable
+
+En `report.json`, bajo `seeds[].diagnostics.training`, y en `training.json`, bajo `training`, se registran dos hitos por semilla.
+
+| Campo | Qué identifica |
+|---|---|
+| `first_profitable_prefix` | Primera mejora verificada sobre el plan vacío según la tolerancia de la traza, aunque el episodio pierda dinero después. |
+| `first_profitable_episode` | Primer episodio terminal con VAN positivo. Se excluyen interrupciones por presupuesto o límite externo. |
+
+Cada hito contiene episodio (desde 0), paso dentro del episodio y transición global (desde 1), además del VAN. El cierre incluye el motivo de término. Si el hito no ocurre, se registra `null`. En el resumen, el sufijo `_seeds` cuenta las semillas que alcanzaron el hito y `_transition_mean` promedia solo esas semillas. Cuando ninguna lo logra la media queda vacía.
+
+**Conclusión F2.** Un prefijo rentable seguido de un cierre deficitario dirige la investigación hacia las decisiones posteriores. Si ambos hitos están ausentes, la búsqueda todavía no ha encontrado un plan rentable.
+
+### F3 · Abstención y causas de parada
+
+En `diagnostics.policy` y `diagnostics.stop_policy`, `empty_rate` mide la fracción de recorridos sin extracciones e `immediate_stops` cuenta las paradas en la primera decisión. Avanzar de período y después parar puede dejar el plan vacío sin ser una parada inmediata. `profitable_rollouts` y `negative_rollouts` cuentan ganancias y pérdidas. `ends` incluye todos los motivos de término.
+
+El desglose `stop_reasons` distingue STOP obligatorio (`forced`), estrictamente mejor (`strict_best`), elegido por sorteo (`random_tie`) o por prioridad (`priority_tie`). El resumen compara `policy_empty_rate` y `stop_policy_empty_rate` en escala de 0 a 1.
+
+**Conclusión F3.** Un VAN medio de cero puede corresponder a abstención completa. La tasa de planes vacíos permite detectar ese caso sin confundirlo con una operación rentable.
+
+### F4 · Reutilización de experiencias
+
+`training.pair_reuse` cuenta interacciones reales del agente, incluidas las decisiones de avanzar y parar. Excluye la planificación simulada y la evaluación. Registra pares revisitados, transiciones repetidas, promedio y máximo de visitas, y cantidades de pares con 2–5 o al menos 6 visitas.
+
+| Columna del resumen | Cálculo por semilla |
+|---|---|
+| `single_visit_pair_rate` | Pares estado–acción vistos una vez / pares distintos. |
+| `repeat_transition_rate` | (Transiciones reales − pares distintos) / transiciones reales. |
+
+**Conclusión F4.** Las tasas tienen denominadores distintos. Unos pocos pares muy frecuentes pueden concentrar las repeticiones mientras la mayoría de las experiencias ocurre una sola vez.
+
+### Piloto de integración de F1–F4
+
+Se ejecutaron los cinco modelos con la semilla 0, 1.500 transiciones y 20 recorridos por evaluación, sin cargar la solución del cliente. Se usaron los escenarios de 105 y 495 bloques de E7. Este presupuesto corto permite revisar los reportes y se distingue del estudio de 20.000 transiciones.
+
+| Instancia | Modelo | VAN política original | VAN con STOP prioritario | Vacíos original → prioridad | Transiciones repetidas |
+|---|---|---:|---:|---:|---:|
+| 105 | Q-learning | 326.000 | 326.000 | 0 % → 0 % | 31,73 % |
+| 105 | Dyna-Q | 336.000 | 336.000 | 0 % → 0 % | 25,93 % |
+| 105 | Prioritized Sweeping | 336.000 | 336.000 | 0 % → 0 % | 29,27 % |
+| 495 | Cada uno de los tres tabulares | −13.156.305 | 0 | 0 % → 100 % | 0,87 % |
+
+En 105 bloques los tres registraron el primer prefijo positivo en la transición 1 (62.000) y el primer episodio rentable en la 14 (194.000). En 495 ambos hitos quedaron ausentes. Los 20 recorridos por modelo con prioridad terminaron por empate. Una sola semilla no establece que esta regla conserve todas las ganancias posibles.
