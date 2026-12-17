@@ -21,8 +21,8 @@ prioritized sweeping share. Not registered itself; each model is a registered su
 - Best observed: after every extraction the extracted set is a feasible plan; the one of
   highest VAN seen during training is the plan predict delivers.
 - Policy: after training, the agent builds plans without exploration (always the action
-  of highest Q); ties are broken at random, so several rollouts measure consistency. They
-  are diagnostics, not the delivered plan, and are not part of the budget.
+  of highest Q). Training and both evaluations use the same extraction tie-break.
+  Only the STOP-priority evaluation overrides a tied STOP before drawing an action.
 
 Hyperparameters shared by every subclass are the fields of TabularParams; a subclass's
 params dataclass inherits them and adds its own, and its __init__ lists all of them.
@@ -77,6 +77,8 @@ class TabularParams:
     potential-based reward shaping; STOP always starts at 0, its true value.
     action_space: cursor (6-direction walk from the start block) or cone (free choice of any
     cone, as DQN); cone requires state: physical.
+    cone_tie_break: economic ranks tied extractions by pending value in cone mode.
+    random keeps the original uniform draw. Neither changes epsilon exploration.
     """
     state: str = "physical"
     alpha: float = 1.0
@@ -87,6 +89,7 @@ class TabularParams:
     policy_rollouts: int = 20
     initial_q: str = "zero"
     action_space: str = "cursor"
+    cone_tie_break: str = "economic"
 
     FIXED: ClassVar[tuple[str, ...]] = ("transitions", "policy_rollouts")  # budget and evaluation
     SMOKE: ClassVar[dict] = {"transitions": 500, "policy_rollouts": 2}
@@ -98,6 +101,8 @@ class TabularParams:
             raise ValueError(f"initial_q debe ser uno de {list(INITIAL_Q)}")
         if self.epsilon_schedule not in SCHEDULES:
             raise ValueError(f"epsilon_schedule debe ser uno de {sorted(SCHEDULES)}")
+        if self.cone_tie_break not in ("economic", "random"):
+            raise ValueError("cone_tie_break debe ser economic o random")
         if self.action_space not in ACTION_SPACES:
             raise ValueError(f"action_space debe ser uno de {list(ACTION_SPACES)}")
         if self.action_space == "cone" and self.state != "physical":
@@ -189,6 +194,7 @@ class TabularQ(MineEstimator):
         env = MineEnv(instance.mine, instance.problem, instance.precedences, instance.environment,
                       self.action_space)
         self._reset_learning()
+        self._training_env = env
         if self.initial_q == "shared_waste":
             self._potential = SharedWastePotential(env.blocks, env.cones, instance.problem.discount_rate)
         self.monitor_ = PolicyMonitor(instance, self.action_space, self.transitions)
@@ -364,7 +370,7 @@ class TabularQ(MineEstimator):
             return 0.0
         return self._potential(state)
 
-    def best_actions(self, state: State, actions: tuple[str, ...]) -> tuple[str, ...]:
+    def best_actions(self, state: State, actions: tuple[int | str, ...]) -> tuple[int | str, ...]:
         """Every action tied at the maximum Q value."""
         if not actions:
             raise ValueError("No hay acciones disponibles")
@@ -372,8 +378,27 @@ class TabularQ(MineEstimator):
         best = max(values)
         return tuple(a for a, v in zip(actions, values) if v == best)
 
-    def select_action(self, state: State, actions: tuple[str, ...], epsilon: float) -> str:
-        """Training choice: epsilon-greedy, ties broken at random with the training RNG.
+    def _break_tie(self, state: State, best: tuple[int | str, ...], rng: random.Random) -> int | str:
+        """Keep the original chances of STOP and ADVANCE. Only rank tied extractions."""
+        choice = rng.choice(best)
+        if self.action_space != "cone" or self.cone_tie_break == "random":
+            return choice
+        if len(best) == 1 or not isinstance(choice, int):
+            return choice
+
+        env = self._training_env
+        values = {
+            action: sum(env.blocks[i].value for i in env.new_blocks(state, action))
+            for action in best if isinstance(action, int)
+        }
+        highest = max(values.values())
+        # Preserve the pilot's RNG stream when the first draw already won.
+        if values[choice] == highest:
+            return choice
+        return rng.choice([action for action, value in values.items() if value == highest])
+
+    def select_action(self, state: State, actions: tuple[int | str, ...], epsilon: float) -> int | str:
+        """Training choice: epsilon-greedy, using the training RNG for ties.
 
         epsilon is recomputed by fit at every transition (decreasing schedule). A random
         exploration move never chooses STOP: stopping at random cut episodes short (~13
@@ -384,7 +409,7 @@ class TabularQ(MineEstimator):
         if self.rng_.random() < epsilon:
             moves = tuple(a for a in actions if a != STOP)
             return self.rng_.choice(moves or actions)
-        return self.rng_.choice(self.best_actions(state, actions))
+        return self._break_tie(state, self.best_actions(state, actions), self.rng_)
 
     def td_target(self, reward: float, next_state: State, next_actions: tuple[str, ...], terminal: bool) -> float:
         """reward + gamma * max Q(next): terminal=True only when the task really ends; an
@@ -422,7 +447,7 @@ class TabularQ(MineEstimator):
             ties += len(best) > 1
             zeros += all(self.value(state, a) == 0 for a in actions)
             unseen += self.state_key(state) not in visited
-            action = STOP if stop_on_tie and STOP in best else rng.choice(best)
+            action = STOP if stop_on_tie and STOP in best else self._break_tie(state, best, rng)
             if action == STOP:
                 if len(actions) == 1:
                     stop_reason = "forced"

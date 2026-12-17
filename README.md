@@ -6,10 +6,44 @@ El agente recorre el modelo de bloques y decide qué bloques extraer para maximi
 VAN del plan, respetando las precedencias del talud. La formulación se basa en
 Quelopana & Navarra (2021).
 
-Estado actual: línea base validada en el caso reducido de 105 bloques entregado por el
-cliente (VAN óptimo de referencia: 336.000). En el caso de 495 bloques y 2 períodos
-(referencia del cliente: 705.437) los modelos tabulares no encuentran ningún plan rentable:
-el mineral está bajo estéril y ningún cono es rentable por sí solo.
+## Resultados nominales con diez semillas
+
+El [cierre experimental](docs/cambios-desde-86796b0.md#nominal-10) reúne 150 entrenamientos
+de 20.000 transiciones con las semillas 0–9. La tabla presenta el **VAN medio de la política
+final con prioridad de STOP**, incluidos los recorridos vacíos y las pérdidas. La entrega
+del mejor plan visto durante el entrenamiento se mide aparte.
+
+| Modelo | 105 bloques | 495 sin límite | 495 en dos períodos |
+| --- | ---: | ---: | ---: |
+| Q-learning | 336.000 | 835.842 | 46.782 |
+| Dyna-Q | 336.000 | 835.842 | 661.408 |
+| Prioritized Sweeping | 336.000 | 835.842 | 664.303 |
+| DQN | 336.000 | −5.737.045 | −5.773.557 |
+| Double DQN | 332.000 | −3.704.604 | −5.089.675 |
+| **Óptimo MILP** | **336.000** | **835.842** | **705.436,52** |
+
+En 495 bloques y dos períodos, Prioritized Sweeping obtuvo el 94,17 % del óptimo y
+Dyna-Q el 93,76 %. Ambos terminaron con ganancias en sus 200 recorridos. El VAN de
+669.664 de Dyna-Q se repitió en ocho semillas. La media de las diez fue 661.408.
+Q-learning guardó planes por un VAN medio de 666.497, aunque su política con STOP
+dejó vacíos 180 de 200 recorridos.
+
+El [desempate económico de R3](#desempate-r3) está activo en los tabulares con conos.
+En estos casos nominales, la estimación del CSV coincide con el valor realizado.
+Los [resultados por semilla y las huellas de los datos](docs/cambios-desde-86796b0.md#nominal-10)
+permiten identificar qué se evaluó y reproducir la comparación.
+
+### Piloto de incertidumbre R1–R4
+
+La [prueba con perturbaciones sintéticas](docs/cambios-desde-86796b0.md#resultados-r1-r4)
+se ejecutó por separado con tres semillas. En dos períodos y con variación de ±20 %,
+Prioritized Sweeping con entrenamiento variable promedió 215.843 en 60 recorridos.
+Hubo 20 rentables, 39 vacíos y una pérdida. Los tabulares se abstuvieron en todas las
+pruebas con capacidad fuera del rango entrenado. El piloto no acredita que los agentes
+puedan operar de forma autónoma en una faena real.
+
+> **R5 es opcional.** La agrupación de capacidades y el ajuste de hiperparámetros quedan
+> fuera de la referencia final.
 
 ## Modelos disponibles
 
@@ -52,7 +86,7 @@ están comentados en `configs/<clave>.yml`.
 
 ```
 .
-├── main.py                    # Punto de entrada: modos train, experiments, milp y evaluate-plan
+├── main.py                    # Punto de entrada: train, experiments, milp, evaluate-plan y optimize-plan
 ├── configs/                   # Un YAML + un módulo de lectura por tema (ver Configuración)
 │   ├── __init__.py            # PROJECT_ROOT, rutas y lectura estricta común
 │   ├── config.yml             # Común a todos los modelos: datos, problema, entorno, semillas, modelos a correr
@@ -99,7 +133,7 @@ están comentados en `configs/<clave>.yml`.
 ├── tests/                     # Tests automatizados (unittest): test_estimator_contract.py revisa a todo
 │                              # modelo registrado y test_<modelo>.py su comportamiento propio;
 │                              # golden/ guarda las huellas de Q-learning (test_golden_q_learning.py)
-└── artifacts/                 # Resultados: train/, experiments/, evaluate-plan/ (no se versionan)
+└── artifacts/                 # Resultados: ejecuciones locales (no se versionan)
 ```
 
 ## Instalación
@@ -213,6 +247,31 @@ Si la red online elige extraer, se conserva incluso una evaluación negativa de 
 STOP cuenta para el calendario de entrenamiento y sincronización. La primera actualización
 crea la red objetivo y después se copia en cada múltiplo de `target_update`.
 
+<a id="desempate-r3"></a>
+### Desempate económico en los tabulares
+
+Q-learning, Dyna-Q y Prioritized Sweeping usan `cone_tie_break: economic` por defecto
+con `action_space: cone`. La opción está en `params` de los YAML de `configs/` y
+`configs/cone/`. Para repetir la línea base anterior, usa `cone_tie_break: random`.
+
+1. En explotación se consideran solo las acciones factibles con la Q máxima. En la
+   evaluación con prioridad de STOP, si STOP está entre ellas se detiene la operación.
+2. El sorteo original conserva la probabilidad de parar o avanzar de período. Si toca
+   extraer, gana el cono de mayor valor neto entre las extracciones empatadas en Q.
+3. Se suma el valor del CSV de los bloques pendientes, incluidos los predecesores
+   necesarios. Cada bloque ya extraído aporta cero. Si varios conos tienen el mismo
+   valor máximo, el desempate entre ellos es aleatorio.
+
+La exploración ε conserva su distribución uniforme. La regla no modifica la recompensa,
+la actualización de Q, el modo `cursor` ni las redes. En el caso nominal el CSV también
+determina la recompensa, por lo que la política cuenta con información económica previa.
+
+Los YAML incluidos usan las diez semillas del cierre nominal. Consulta
+`stop_policy_mean` en `summary.csv` del modo `experiments` para los tabulares.
+En las redes, `policy_final_mean` coincidió con la evaluación adicional con STOP en
+esta ejecución. Para contrastar el piloto fijo de tres semillas, usa `seeds: [0, 1, 2]`
+en una copia de la configuración con sus YAML de modelos.
+
 ### Atributos económicos de DQN y Double DQN
 
 La configuración principal usa `feature_set: base`, que reproduce las diez entradas originales y es el valor
@@ -250,7 +309,18 @@ python main.py experiments --config configs/config.yml
 
 # Verifica un plan y recalcula su VAN (sin --plan evalúa la solución del YAML)
 python main.py evaluate-plan --config configs/config.yml [--plan RUTA.csv]
+
+# Optimiza las fechas de un plan ya entregado con la misma configuración
+python main.py optimize-plan --config configs/config.yml --plan RUTA.csv
 ```
+
+**Optimización temporal opcional.** Con dos períodos, `optimize-plan` busca intercambios de
+bloques que aumenten el VAN manteniendo la selección, las precedencias y la capacidad.
+Con un período o descuento cero conserva el calendario. Rechaza entradas inviables y
+horizontes de más de dos períodos. Requiere un CSV explícito e ignora la solución del YAML.
+Guarda el plan de entrada ordenado en `original.csv`, el resultado en `plan.csv` y la ganancia
+en `report.json` bajo `optimized.gain`. La búsqueda es local y posterior al entrenamiento.
+Su ganancia se reporta separada del rendimiento de la política.
 
 Carpetas de resultados (hora local; si el nombre ya existe se agrega `_2`, `_3`…; `name`
 del YAML, si está, va al final):
@@ -259,6 +329,7 @@ del YAML, si está, va al final):
 artifacts/train/2026-11-26_16-02_train_q_learning/      config.yml, q_learning.yml, report.json, seed-<n>/
 artifacts/experiments/2026-11-26_15-30_experiments/     config.yml, summary.csv, summary.json,
                                                         <modelo>/{<modelo>.yml, report.json, seed-<n>/}
+artifacts/optimize-plan/2026-11-26_16-11_optimize-plan/ config.yml, report.json, original.csv, plan.csv
 artifacts/evaluate-plan/2026-11-26_16-10_evaluate-plan/ config.yml, report.json, plan.csv
 ```
 

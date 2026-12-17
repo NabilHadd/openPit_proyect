@@ -6,6 +6,12 @@ El punto de partida es el commit `86796b0`. Este documento explica qué cambió 
 
 ## Resumen para el equipo
 
+La [validación nominal final con diez semillas](#nominal-10) incorpora el desempate económico de R3. En 495 bloques y dos períodos, Prioritized Sweeping obtuvo el mayor VAN medio de política con STOP (664.303), seguido por Dyna-Q (661.408). Los 669.664 del piloto corresponden a ocho de las diez semillas de Dyna-Q.
+
+El [piloto R1–R4 de tres semillas](#r1-r4) conserva la comparación entre entrenamiento fijo y variable. La incertidumbre sintética se estudió por separado. Con perturbaciones del 20 %, todos los tabulares se abstuvieron ante capacidades fuera del rango entrenado.
+
+La [sección 11](#cierre) recoge la ronda de optimización sobre `d8dd8c0`. El cambio incorporado permite mejorar el calendario de un plan ya encontrado. En 495 bloques y dos períodos mejoró los 20 planes neuronales sin cambiar la selección de bloques. La política que decide en cada paso se mide aparte.
+
 La [sección 10](#f1-f4) documenta las cuatro prioridades implementadas en los tabulares. En el piloto de 495 bloques, STOP prioritario evitó pérdidas porque los tres modelos se abstuvieron de extraer en todos los recorridos.
 
 La [sección 9](#estudio-tabulares) registra las pruebas puntuales E1–E8 sobre `c1dfc1a`, las conclusiones de H1–H6 y las propuestas de implementación. Los resultados de esa sección corresponden a variantes temporales.
@@ -14,7 +20,7 @@ La [sección 9](#estudio-tabulares) registra las pruebas puntuales E1–E8 sobre
 |---|---|---|
 | ¿Era correcto el VAN de 705.437 del cliente? | El optimizador certificó **705.436,52** con brecha cero. | Podemos medir cuánto pierde cada plan respecto del óptimo para esta instancia. |
 | ¿Por qué aparecían pérdidas con el plan cero? | En el experimento original, DQN entregó 10 planes rentables, pero 164 de sus 200 recorridos finales perdieron dinero. | El plan guardado y la política que decide paso a paso requieren métricas distintas. |
-| ¿Por qué los tabulares entregaron cero? | Todas las extracciones iniciales daban pérdidas. En el piloto base, el 98,18 % de los pares estado–acción se visitó una sola vez en promedio. | El agente rara vez vuelve a encontrar los estados en los que necesita relacionar una inversión inicial con ganancias posteriores. |
+| ¿Por qué los tabulares entregaron cero en la línea base de 495 bloques y dos períodos? | Todas las extracciones iniciales daban pérdidas. En el piloto base, el 98,18 % de los pares estado–acción se visitó una sola vez en promedio. | El agente rara vez vuelve a encontrar los estados en los que necesita relacionar una inversión inicial con ganancias posteriores. |
 | ¿Qué mejoró en las redes? | Double DQN con atributos económicos y exploración decreciente obtuvo el mejor VAN medio entregado del piloto, **651.750**. | Quedó a un 7,61 % del óptimo, aunque sus 60 recorridos finales perdieron dinero. |
 
 **Para elegir un plan antes de operar**, interesa el VAN del archivo que se va a ejecutar. **Para evaluar un agente que decide durante la operación**, interesa el VAN de sus recorridos completos. Una extracción física ya realizada no se puede deshacer recuperando un plan anterior.
@@ -42,6 +48,12 @@ Cada identificador enlaza con su fundamento y la evidencia disponible. **Ejecuta
 | [P2.4](#p2-4) | Estéril y mineral desbloqueado | Distinguir los costos que abren acceso al mineral. | Implementado |
 | [P2.5](#p2-5) | Capacidad y costo de oportunidad | Representar el valor que puede perderse al diferir una extracción. | Implementado |
 | [P3.1](#p3-1) | Certificación mediante MILP | Determinar si el plan del cliente alcanza el óptimo. | Certificado |
+| [O1](#o1) | Optimización temporal | Reasignar períodos dentro de un plan factible ya generado. | Implementado como opción |
+| [O2](#o2) | Retornos de varios pasos | Medir si incorporar recompensas posteriores mejora la política neuronal. | Experimento puntual |
+| [O3](#o3) | Planificación con experiencias de Dyna-Q | Evaluar cuánto se puede recuperar de las transiciones observadas. | Experimento puntual |
+| [R3](#r3-permanente) | Desempate económico en los tres tabulares | Priorizar el mayor valor neto pendiente entre extracciones con la misma Q máxima. | Implementado por defecto en modo cono |
+| [R1–R4](#r1-r4) | Valores estimados y realizados, aleatorización y evaluación de políticas congeladas | Medir rentabilidad y abstención en escenarios nuevos. | Piloto de tres semillas |
+| [Validación nominal](#nominal-10) | Cinco modelos, tres escenarios y diez semillas | Comprobar los resultados tras integrar R3. | Referencia nominal final |
 
 La numeración conserva los identificadores del proyecto. **P1.7 quedó fuera de la implementación**. Los recorridos de la política se siguen informando con sus pérdidas originales. El plan cero protege la entrega.
 
@@ -644,7 +656,7 @@ Q-learning, Dyna-Q y Prioritized Sweeping generan estos indicadores automáticam
 
 ### F1 · STOP prioritario en una segunda evaluación
 
-En cada punto de evaluación se recorre dos veces la misma tabla Q, con la misma semilla por recorrido. `policy` conserva el desempate aleatorio original. `stop_policy` prioriza STOP cuando está entre las mejores acciones. Si hay un máximo positivo, ambas reglas mantienen el desempate aleatorio entre máximos. La prioridad se aplica únicamente al evaluar. La política original sigue seleccionando el checkpoint y `predict()` entrega el mejor plan observado durante el entrenamiento.
+En cada punto de evaluación se recorre dos veces la misma tabla Q, con la misma semilla por recorrido. `policy` incluye STOP en el sorteo y `stop_policy` prioriza STOP cuando está entre las mejores acciones. En el piloto F1–F4 los empates se resolvían al azar. Tras integrar R3, ambas evaluaciones aplican el desempate configurado entre extracciones. La prioridad se aplica únicamente al evaluar. La política original sigue seleccionando el checkpoint y `predict()` entrega el mejor plan observado durante el entrenamiento.
 
 Comparar `policy_final_mean` y `stop_policy_mean` en `summary.csv`. En `training.json`, `policy_evaluations` registra ambas evaluaciones periódicas. Los recorridos finales se guardan en `policy_rollouts` y `stop_policy_rollouts`.
 
@@ -694,3 +706,281 @@ Se ejecutaron los cinco modelos con la semilla 0, 1.500 transiciones y 20 recorr
 | 495 | Cada uno de los tres tabulares | −13.156.305 | 0 | 0 % → 100 % | 0,87 % |
 
 En 105 bloques los tres registraron el primer prefijo positivo en la transición 1 (62.000) y el primer episodio rentable en la 14 (194.000). En 495 ambos hitos quedaron ausentes. Los 20 recorridos por modelo con prioridad terminaron por empate. Una sola semilla no establece que esta regla conserve todas las ganancias posibles.
+
+<a id="cierre"></a>
+## 11. Cierre experimental sobre `d8dd8c0`
+
+### Qué se comparó
+
+La **entrega** es el mejor plan que el entrenamiento guardó, con el plan vacío como mínimo. La **política con STOP** ejecuta el modelo final sin explorar. Se detiene cuando ninguna alternativa tiene Q positiva. Una inversión inicial puede tener recompensa negativa y Q positiva. Si la estimación falla, la política puede perder dinero. La **entrega optimizada** es una tercera métrica, calculada fuera del agente.
+
+La referencia reúne 150 entrenamientos de F1–F4. Aunque los metadatos originales indicaban un árbol con cambios sobre `c1dfc1a`, se reconstruyó la huella SHA-256 de los archivos de código y configuración de `d8dd8c0` y coincide con la registrada (`db266707aadc8992f004ba4a0c7cf59925def8383a9508226d893239b1d0ec09`). Se reutilizaron esas corridas sin volver a seleccionar semillas ni puntos de control.
+
+- Semillas 0–9, 20.000 transiciones por entrenamiento, acciones de cono, ε constante de 0,3 y γ de 1. Redes con diez atributos y 1.000 transiciones de calentamiento. Tabulares con estado físico y Q inicial cero.
+- Para cada política base y neuronal se promedian 20 recorridos por semilla y después las diez medias. Los recorridos de una misma red comparten sus pesos. O3 produce un plan determinista por semilla.
+- Se conservaron las precedencias en los tres casos. Los dos primeros tienen un período sin límite de capacidad ni descuento. El tercero usa la misma mina de 495 bloques con dos períodos, capacidad de 108 bloques por período y descuento del 8 %. Los óptimos MILP son 336.000, 835.842 y 705.436,52, respectivamente.
+- Se comprobaron los archivos de entrada y parámetros contra los metadatos originales. La solución de referencia quedó fuera del entrenamiento y la selección de acciones. Los valores se redondean después de promediar.
+
+### Referencia de los cinco modelos
+
+Cada celda indica **VAN de entrega / VAN de política con STOP**. El cero de los tabulares en dos períodos corresponde a planes vacíos.
+
+| Modelo | 105 | 495 sin límite | 495 en dos períodos |
+|---|---:|---:|---:|
+| Q-learning | 336.000 / 336.000 | 0 / 0 | 0 / 0 |
+| Dyna-Q | 336.000 / 336.000 | 102.612 / 83.584 | 0 / 0 |
+| Prioritized Sweeping | 336.000 / 336.000 | 0 / 0 | 0 / 0 |
+| DQN | 336.000 / 336.000 | 835.842 / −5.737.045 | 623.373 / −5.773.557 |
+| Double DQN | 336.000 / 332.000 | 835.842 / −3.704.604 | 634.610 / −5.089.675 |
+
+<a id="o1"></a>
+### O1 · Optimizar las fechas de un plan cerrado
+
+Las dos redes eligieron los mismos 132 bloques en las veinte entregas de dos períodos. Quedaba margen para adelantar ingresos y postergar costos. Por ejemplo, intercambiar un grupo de valor 100.000 del segundo período por uno de valor 20.000 del primero agrega 80.000 × (1 − 1/1,08) ≈ 5.926 de VAN si el intercambio es factible.
+
+La búsqueda parte de un CSV factible. Para adelantar un bloque incluye los predecesores todavía pendientes. Para postergarlo incluye los descendientes que dependen de él en el primer período. Compara movimientos individuales de esos grupos e intercambios compatibles, respetando la capacidad en bloques o toneladas. Conserva el orden relativo original dentro de cada período, verifica el candidato y acepta únicamente mejoras estrictas fuera de la tolerancia numérica. Termina cuando se agotan esas mejoras locales. El resultado puede depender del calendario inicial.
+
+| 495 en dos períodos | Entrega original | Tras O1 | Aumento medio | Brecha media frente a MILP | Mejoras |
+|---|---:|---:|---:|---:|---:|
+| DQN | 623.373 | 663.801 | +40.428 (+6,49 %) | 11,63 % → 5,90 % | 10/10 |
+| Double DQN | 634.610 | 660.387 | +25.777 (+4,06 %) | 10,04 % → 6,39 % | 10/10 |
+
+Se exportaron y releyeron los 150 resultados. Todos conservaron exactamente los bloques, fueron factibles y mantuvieron o aumentaron el VAN. Una segunda ejecución dejó intactos los 150 calendarios. Los 100 planes de un período y los 30 vacíos de dos períodos permanecieron iguales. En los 20 planes modificados la búsqueda tardó en promedio unos 2 ms por plan, sin contar archivos. El mejor resultado individual fue 690.461.
+
+```bash
+python main.py optimize-plan --config configs/config.yml --plan RUTA_DEL_PLAN.csv
+```
+
+Usar la misma configuración que generó el plan. El comando exige un archivo explícito e ignora la solución del YAML. En `artifacts/optimize-plan/` guarda una copia ordenada de entrada, el nuevo calendario y un informe con VAN, ganancia, iteraciones, tiempo y desglose por período. Rechaza horizontes superiores a dos períodos.
+
+**Conclusión O1.** Se incorpora como opción independiente para planificar antes de operar. Supone que se conocen los valores de los bloques seleccionados y que todavía se pueden cambiar sus fechas. La mejora se atribuye al calendario. El VAN de la política se mantiene intacto y el óptimo global sigue sin alcanzarse.
+
+<a id="o2"></a>
+### O2 · Retornos de tres y cinco pasos en las redes
+
+La hipótesis era que una recompensa posterior podía dar crédito a una extracción inicialmente costosa. Se probaron DQN y Double DQN por separado con horizontes de 3 y 5 frente al original de 1. En una copia temporal se guardó en la memoria la suma de las siguientes *k* recompensas descontadas más el valor estimado del estado alcanzado, multiplicado por γᵏ al calcular el objetivo. Se mantuvo el criterio de cada red para la estimación final. Al terminar el episodio se vació la cola sin cruzar episodios. STOP aporta cero y elimina el valor futuro. Una interrupción externa conserva la estimación futura.
+
+Este método incorpora lo ocurrido bajo exploración. Una buena primera decisión puede recibir crédito por una continuación favorable o quedar penalizada por una exploración posterior costosa. Por eso se midieron por separado la entrega, la ejecución final y la cantidad de recorridos vacíos.
+
+Se completaron 120 entrenamientos nuevos. Cada celda de escenario muestra **entrega / política con STOP**. En la última columna se compara la entrega de dos períodos con la de un paso para la misma semilla, en orden de mejoras, empates y retrocesos.
+
+| Modelo | Pasos | 105 | 495 sin límite | 495 en dos períodos | Mejor / igual / peor |
+|---|---:|---:|---:|---:|---:|
+| DQN | 1 | 336.000 / 336.000 | 835.842 / −5.737.045 | 623.373 / −5.773.557 | Referencia |
+| DQN | 3 | 336.000 / 333.920 | 835.842 / 0 | 665.851 / 0 | 9 / 0 / 1 |
+| DQN | 5 | 336.000 / 334.440 | 835.842 / 0 | 653.062 / 0 | 9 / 1 / 0 |
+| Double DQN | 1 | 336.000 / 332.000 | 835.842 / −3.704.604 | 634.610 / −5.089.675 | Referencia |
+| Double DQN | 3 | 336.000 / 335.400 | 835.842 / 83.584 | 667.976 / 0 | 10 / 0 / 0 |
+| Double DQN | 5 | 336.000 / 336.000 | 835.842 / 0 | 582.412 / 0 | 5 / 2 / 3 |
+
+En 105 bloques los 800 recorridos nuevos fueron rentables. En 495 sin límite hubo 780 vacíos y 20 rentables, todos estos últimos de la semilla 9 de Double DQN a tres pasos. En dos períodos, con un paso hubo 115 recorridos positivos y 285 negativos entre ambas redes. Con tres y cinco pasos los **800 recorridos quedaron vacíos**. El cero se debe a la abstención. El entrenamiento todavía podía encontrar planes gracias a la exploración.
+
+**Conclusión O2.** Double DQN a tres pasos consiguió la mejor entrega media de esta prueba y mejoró en las diez semillas del caso central. La política final nunca extrajo en ese caso. Se mantiene un paso en el proyecto porque el objetivo principal era ejecutar una política rentable. O1 y O2 se midieron de forma independiente y sus ganancias no se pueden sumar.
+
+<a id="o3"></a>
+### O3 · Planificar con lo que Dyna-Q ya experimentó
+
+La hipótesis era que el agente podía haber visto una ruta rentable sin haber propagado su valor hasta el estado inicial. Se repitieron 30 entrenamientos de Dyna-Q. Antes de aplicar O3 se comprobó por semilla que la entrega y los 20 VAN de cada una de las dos políticas coincidían con la referencia.
+
+Se construyó un grafo de transiciones observadas usando estado físico, acción y recompensa. Cada extracción agrega bloques y cada avance aumenta el período. Eso permite recorrer el grafo en orden inverso y elegir la mejor continuación conocida. STOP vale cero y gana los empates. El cálculo usa únicamente las transiciones recordadas y permite unir trayectorias que comparten estado. El simulador se utilizó después para ejecutar y verificar las decisiones. Cada semilla produjo un único plan determinista.
+
+| Escenario | Política STOP base | Plan de O3 | Entrega base | Rentables con O3 | Vacíos con O3 | Tiempo adicional medio |
+|---|---:|---:|---:|---:|---:|---:|
+| 105 | 336.000 | 336.000 | 336.000 | 10/10 | 0/10 | 70 ms |
+| 495 sin límite | 83.584 | 102.612 | 102.612 | 2/10 | 8/10 | 145 ms |
+| 495 en dos períodos | 0 | 0 | 0 | 0/10 | 10/10 | 176 ms |
+
+Los tiempos incluyen la comparación con la referencia, la planificación y la verificación posterior al entrenamiento. En 495 sin límite, la semilla 4 mantuvo 835.842 y la semilla 1 recuperó 190.281. Esa única recuperación explica todo el aumento de la media. En las otras ocho el agente se abstuvo.
+
+**Conclusión O3.** Recuperar una ruta conocida mejoró la ejecución en una semilla. En las 30 corridas, el VAN coincidió con la entrega ya disponible. La falta de rutas rentables observadas sigue limitando el caso de dos períodos. Se conserva como experimento puntual.
+
+### Decisión de cierre y límites
+
+Se incorpora únicamente O1 como comando explícito. El entrenamiento, las recompensas, los atributos de las redes y la regla de entrega se conservan. O2 y O3 se ejecutaron en una copia temporal. Las 150 salidas nuevas se verificaron desde sus CSV, usando el plan entregado para O2 y el plan reconstruido para O3.
+
+El riesgo del experimento descartado era atribuir al agente el valor aportado por información privilegiada. O1 usa valores conocidos para preparar un calendario antes de extraer. O2 conserva los atributos económicos de las redes de referencia, que las tablas no reciben. O3 reutiliza únicamente experiencia propia. Ninguna prueba demuestra adaptación a información nueva, transferencia a otra mina ni preparación para operar una máquina en vivo.
+
+La suite completa pasó las 155 pruebas, incluidas siete nuevas. En macOS se usó `TMPDIR=/private/tmp` porque dos pruebas existentes comparan rutas literales y el sistema resuelve `/var` como `/private/var`.
+
+```bash
+TMPDIR=/private/tmp python -m unittest discover -s tests -v
+```
+
+<a id="r1-r4"></a>
+## 12. R1–R4 · Piloto de incertidumbre con tres semillas
+
+**Pregunta.** Si el agente dispone de un modelo económico estimado, ¿entrenarlo en escenarios variables mejora el VAN de las decisiones que toma cuando cambia la operación? La unidad de evaluación es la política final con STOP. No se eligieron retrospectivamente prefijos, planes de entrenamiento ni puntos de control. Se excluyeron O1 y MILP de las decisiones.
+
+Se usaron los mismos tres problemas de la sección 11. Se compararon dos entrenamientos por modelo, instancia y semilla (0, 1 y 2), con 20.000 transiciones cada uno. Las 90 corridas válidas suman 1.800.000 transiciones. Se reutilizaron el entorno de conos y las actualizaciones de los cinco algoritmos en un programa experimental separado. El piloto original mantuvo los YAML intactos. La integración posterior de R3 se describe más abajo.
+
+| ID | Decisión experimental | Qué permite comprobar |
+|---|---|---|
+| R1 | El CSV representa el valor neto estimado de cada bloque. Al inicio del episodio, el simulador multiplica cada valor por un factor uniforme independiente entre 1 − δ y 1 + δ. | El agente solo recibe el resultado del cono elegido al extraerlo. El descuento económico sigue siendo el del período. |
+| R2 | El control entrena con valores y capacidad nominales. El otro grupo sortea por episodio δ = 5 % o 10 % con igual probabilidad. En dos períodos sortea también una capacidad entera uniforme entre 108 − ⌊108δ⌋ y 108 + ⌊108δ⌋. | Aísla el efecto conjunto de entrenar con variación respecto al control con la misma información. La capacidad está disponible desde el inicio y se mantiene en ambos períodos. |
+| R3 | Las redes conservan diez atributos derivados de estimaciones. En los tabulares, entre extracciones empatadas en Q se prioriza el cono pendiente de mayor valor neto estimado. La tabla distingue la capacidad anunciada. | La comparación usa la misma fuente económica con representaciones distintas. No se filtran objetivos. La exploración aleatoria sigue siendo uniforme y los desempates de entrenamiento conservan la probabilidad de avanzar o parar. |
+| R4 | Se congelan tabla o pesos. Se evalúan 20 recorridos por semilla en cada nivel de 0 %, 5 %, 10 % y 20 %. STOP gana cuando ninguna alternativa tiene Q positiva. | Las realizaciones de prueba se comparten entre modelos, semillas y tratamientos, con generadores separados del entrenamiento. El nivel de 20 % se reservó para evaluar fuera del rango de entrenamiento. |
+
+En R3, «mayor valor» puede ser la menor pérdida en un empate de acciones extractivas. La regla auxiliar aporta información previa. Para atribuirle una diferencia al entrenamiento aleatorizado hay que comparar **fijo y variable dentro de este piloto**. Comparar directamente con las diez semillas de la sección 11 mezcla cambios de representación, desempate y muestra.
+
+**Controles.** Se contrastaron las huellas de datos y parámetros con F1–F4. Se comprobó que una extracción idéntica con valores ocultos distintos conserva la observación inicial y cambia la recompensa. Se revisaron los límites de los sorteos y la máscara de acciones de las redes. El verificador independiente recalculó factibilidad y VAN realizado de cada recorrido. Los 18 controles neuronales nominales se contrastaron con los 360 VAN originales con STOP. Se descartó una primera ejecución de dos períodos por diferencias al acumular recompensas descontadas y se repitió con la suma de valores de tipo `float` del simulador.
+
+<a id="resultados-r1-r4"></a>
+### Resultados del piloto por modelo · VAN medio realizado de la política con STOP
+
+**Fijo** y **variable** describen cómo se entrenó el agente. Las columnas indican las condiciones en que se evaluó después. La columna nominal usa los valores originales del CSV. En los casos de un período solo varía la economía. En dos períodos también cambia la capacidad disponible.
+
+Cada celda contiene 60 recorridos, correspondientes a tres políticas entrenadas y veinte pruebas por política. Se verificaron 7.200 recorridos en total. Son mediciones emparejadas y comparten escenarios. En el nivel nominal puede repetirse el mismo plan. El VAN de un escenario perturbado no se debe dividir por el óptimo determinista como si la mina y la capacidad siguieran siendo idénticas.
+
+| Mina | Modelo | Entrenamiento | Nominal | ±5 % | ±10 % | ±20 % |
+|---|---|---|---:|---:|---:|---:|
+| 105 | Cada uno de los cinco | Ambos | 336.000 | 336.340 | 336.296 | 336.373 |
+| 495 sin límite | Cada tabular | Ambos | 835.842 | 810.393 | 714.837 | 731.926 |
+| 495 sin límite | DQN | Fijo | −2.962.209 | −2.987.710 | −3.074.833 | −3.044.526 |
+| 495 sin límite | DQN | Variable | −3.650.807 | −3.675.361 | −3.764.383 | −3.732.694 |
+| 495 sin límite | Double DQN | Fijo | −1.100.841 | −1.125.618 | −1.219.103 | −1.205.194 |
+| 495 sin límite | Double DQN | Variable | −2.539.007 | −2.562.303 | −2.652.675 | −2.619.570 |
+| 495 en dos períodos | Q-learning | Ambos | 0 | 0 | 0 | 0 |
+| 495 en dos períodos | Dyna-Q | Fijo | **669.664** | 0 | 0 | 0 |
+| 495 en dos períodos | Dyna-Q | Variable | 206.806 | 231.296 | 105.361 | 118.841 |
+| 495 en dos períodos | Prioritized Sweeping | Fijo | 667.003 | 0 | 0 | 0 |
+| 495 en dos períodos | Prioritized Sweeping | Variable | 464.476 | **371.487** | **267.071** | **215.843** |
+| 495 en dos períodos | DQN | Fijo | −1.326.663 | −1.512.251 | −2.136.269 | −4.596.326 |
+| 495 en dos períodos | DQN | Variable | −3.183.845 | −3.084.739 | −2.937.191 | −3.023.515 |
+| 495 en dos períodos | Double DQN | Fijo | −2.647.290 | −2.893.102 | −3.591.835 | −3.938.604 |
+| 495 en dos períodos | Double DQN | Variable | −1.593.501 | −1.310.330 | −1.794.449 | −1.993.900 |
+
+<a id="nominal-r1-r4"></a>
+### ¿Qué explica la mejora nominal?
+
+**El cambio que explica la mejora de los tabulares con entrenamiento fijo es el desempate económico de R3.** Se compararon las semillas 0, 1 y 2 de F1–F4 y R1–R4, con 20.000 transiciones por entrenamiento y 20 recorridos por semilla. Las tres columnas usan la misma evaluación nominal con STOP, 495 bloques, dos períodos, capacidad de 108 y descuento del 8 %. La única columna entrenada con perturbaciones es la última.
+
+| Modelo | F1–F4 · fijo | R1–R4 · fijo | R1–R4 · variable |
+|---|---:|---:|---:|
+| Q-learning | 0 | 0 | 0 |
+| Dyna-Q | 0 | **669.664** | 206.806 |
+| Prioritized Sweeping | 0 | **667.003** | 464.476 |
+| DQN | −1.326.663 | −1.326.663 | −3.183.845 |
+| Double DQN | −2.647.290 | −2.647.290 | −1.593.501 |
+
+<a id="r3-permanente"></a>
+### R3 · Desempate económico permanente
+
+**Configuración.** Los tres modelos tabulares usan `cone_tie_break: economic` de forma predeterminada en modo `cone`. La alternativa `random` reproduce el desempate anterior, también para repetir experimentos históricos. La opción queda registrada con los hiperparámetros. Los modos `train` y `experiments` la aplican durante la explotación en entrenamiento y en ambas evaluaciones. Las acciones de cursor y las redes mantienen sus reglas.
+
+**Cómo funciona R3.** Antes, si dos extracciones tenían la misma Q, el agente sorteaba cuál ejecutar. En el piloto, cuando el desempate recae en una extracción, se elige entre las de mayor valor neto estimado del cono pendiente. Por ejemplo, si dos acciones tienen Q = 0 y costos netos estimados de 100.000 y 300.000, el agente puede probar primero la de menor costo durante el entrenamiento. La exploración aleatoria sigue disponible. En `stop_policy`, STOP conserva la prioridad si ninguna Q supera cero. En el entrenamiento y en `policy` se mantiene el sorteo entre máximos para decidir si se extrae, se avanza o se para. Solo las extracciones empatadas compiten por el valor neto de los bloques pendientes, sin volver a cobrar ni pagar los ya extraídos. Si persiste el empate económico, se resuelve al azar.
+
+**Cómo interpretar las diferencias.** En entrenamiento fijo, la capacidad siempre vale 108 y añadirla a la clave de la tabla no separa estados. El desempate cambia qué trayectorias descubre el agente y también puede intervenir al evaluar acciones con Q positiva empatada. El piloto no separó esos dos efectos. En el caso nominal los valores estimados coinciden con los realizados, por lo que el resultado refleja tanto la ayuda económica como el aprendizaje. Dyna-Q y Prioritized Sweeping alcanzaron el 94,93 % y el 94,55 % del óptimo nominal, respectivamente. Q-learning siguió sin extraer. Las redes conservaron sus resultados con entrenamiento fijo.
+
+En 495 bloques sin límite, los tres tabulares pasaron de 0 a 835.842 con entrenamiento fijo. En 105 bloques los cinco modelos ya alcanzaban 336.000 y mantuvieron ese valor.
+
+**Verificación de la integración.** Con los YAML de los tres tabulares, las semillas 0–2 y las tres instancias nominales se repitieron 27 entrenamientos de 20.000 transiciones. Los 540 recorridos finales con prioridad de STOP coincidieron con el piloto fijo en VAN, bloques, orden y períodos. También coincidieron los conteos de episodios y actualizaciones. La suite pasó 162 pruebas, incluidas siete de desempate. Una ejecución corta de `experiments` verificó que `report.json` y `checkpoint.json` registran tanto `economic` como `random`.
+
+**Qué se puede simplificar.** Para informar únicamente el rendimiento nominal basta la tabla anterior. Las pruebas de ±5 %, ±10 % y ±20 % se hicieron después de congelar la política y no alteran el VAN nominal. Se conservan en la tabla completa para mostrar la sensibilidad a la incertidumbre. Eliminar la variación durante el entrenamiento sí cambia la política y exige distinguir los resultados fijos de los variables.
+
+### Riesgo y transferencia en 495 bloques, dos períodos y ±20 %
+
+Resultados del entrenamiento variable. La desviación y el percentil 5 describen los 60 recorridos de cada fila. Un percentil 5 de cero es compatible con una pérdida aislada.
+
+| Modelo | Rentables | Vacíos | Pérdidas | Desv. estándar | Percentil 5 | VAN medio dentro de 98–118 | VAN medio fuera |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Q-learning | 0 | 60 | 0 | 0 | 0 | 0 | 0 |
+| Dyna-Q | 14 | 45 | 1 | 263.886 | 0 | 216.075 | 0 |
+| Prioritized Sweeping | 20 | 39 | 1 | 357.725 | 0 | 392.442 | 0 |
+| DQN | 15 | 0 | 45 | 3.398.362 | −8.921.462 | −2.706.806 | −3.410.603 |
+| Double DQN | 21 | 0 | 39 | 2.661.427 | −7.177.289 | −1.650.198 | −2.413.981 |
+
+**Efecto de la capacidad.** El entrenamiento variable cubría capacidades posibles de 98 a 118. En ±20 %, once sorteos quedaron dentro y nueve fuera, con 33 y 27 recorridos respectivamente por modelo. Cada tabular dejó vacíos los 27 recorridos fuera del rango. Una capacidad nueva genera una clave sin valores aprendidos, todas las Q empiezan en cero y STOP gana. Con entrenamiento fijo, solo se conoce 108. Ninguno de los 60 sorteos no nominales de capacidad coincidió con 108, lo que explica la abstención completa del control tabular en esos niveles. Es una consecuencia de representar la capacidad exacta en la tabla.
+
+**Efecto económico aislado.** Se revalorizaron los planes nominales con los mismos sorteos económicos de ±20 % y capacidad fija de 108. Dyna-Q y Prioritized Sweeping de entrenamiento fijo conservaron medias de 478.832 y 482.041. Al variar solo capacidad y valorar los planes elegidos a precios nominales, ambos quedaron en cero. Para Prioritized Sweeping de entrenamiento variable, las medias fueron 281.574 con variación exclusivamente económica y 166.931 con variación exclusiva de capacidad. Los efectos no son aditivos. Esta separación es posible porque los agentes congelados no incorporan el historial de recompensas al estado. Con igual capacidad y desempates, los planes coincidieron al variar solo los valores ocultos.
+
+### Conclusiones por cambio
+
+- **R1.** Separar estimación y realización permitió medir pérdidas aun con un buen plan nominal. En 495 sin límite cada tabular sufrió tres pérdidas de 60 a ±20 %, correspondientes al mismo escenario repetido en tres semillas. Los factores preservan el signo de cada bloque y usan el CSV como centro exacto. El ensayo sigue siendo favorable a las estimaciones.
+- **R2.** El entrenamiento variable amplió las capacidades en las que los tabulares pudieron actuar, con menor rendimiento en 108. En las redes redujo las pérdidas medias bajo ±20 % en dos períodos, aunque sus VAN medios siguieron negativos. Sin límite de capacidad ambas redes empeoraron en promedio.
+- **R3.** El desempate económico se incorpora como regla predeterminada para conos. La mejora nominal ya aparece con entrenamiento fijo. La regla requiere estimaciones disponibles antes de decidir y el desempeño en terreno aún requiere validación.
+- **R4.** Prioritized Sweeping obtuvo la mayor media bajo las tres perturbaciones de dos períodos, pero se abstuvo en el 65 % de los recorridos a ±20 %. El promedio positivo no demuestra generalización a capacidades inéditas. Las redes sí actuaron fuera del rango y perdieron dinero en promedio.
+
+**Conclusión del piloto.** R1–R4 es la referencia para la evaluación bajo incertidumbre. De este piloto se integró el desempate de R3. Los comandos habituales no generan los escenarios de incertidumbre de R1–R4. El principal límite para los tabulares es ahora la dependencia de una clave exacta de capacidad. Para una aplicación operacional también faltan observaciones que cambien durante el turno. El piloto mantiene la geometría, desconoce correlaciones espaciales, no separa ley y costos, no simula fallas o flotas ni mide latencia. Las tres semillas y las veinte realizaciones por nivel permiten detectar estos comportamientos, sin certificar rendimiento en otra mina ni superioridad sobre una reoptimización MILP.
+
+**Reproducción del piloto.** Las realizaciones se generaron con NumPy `default_rng`, semilla `[4501, semilla]` en entrenamiento y `[9876, nivel_porcentual, índice]` para las pruebas 0–19. Se sorteó primero la capacidad cuando correspondía y luego los factores en orden del CSV. Se usaron Python 3.12, NumPy 2.5.5 y scikit-learn 1.10.0, con un hilo por biblioteca numérica. Los programas y recorridos individuales son artefactos locales del experimento.
+
+> **R5 es opcional.** La agrupación de capacidades y el ajuste de hiperparámetros se estudiaron por separado. Quedan fuera de los resultados finales y de la configuración de referencia.
+
+<a id="nominal-10"></a>
+## 13. Validación nominal final con diez semillas
+
+El objetivo es medir el rendimiento después de integrar el desempate económico de R3. Esta sección sustituye las cifras nominales de tres semillas como referencia para ejecutar el proyecto. La [sección 12](#r1-r4) conserva el estudio de incertidumbre con su muestra original. Las semillas 0–2 también están en esta validación, por lo que no se deben sumar ambos estudios.
+
+### Protocolo y lectura
+
+- Se entrenaron desde cero los cinco modelos en tres escenarios con las semillas 0–9. Cada uno de los 150 entrenamientos recibió 20.000 transiciones, para un total de 3.000.000. Todos usaron acciones de cono, ε constante de 0,30 y γ de 1. Los tabulares usaron `cone_tie_break: economic`, las redes diez atributos y 1.000 pasos de calentamiento.
+- Se usaron los estimadores y `fit_seeds` del repositorio, en procesos independientes por combinación. La solución del cliente quedó fuera de las entradas. Se verificaron las precedencias, la capacidad y el VAN de los planes entregados y de los recorridos finales. La optimización temporal O1 quedó fuera de todas las cifras.
+- **Entrega** es la media del mejor plan conservado por semilla, incluido el plan vacío. Se lee en `score_mean`. **Política** es la media de los recorridos finales sin explorar, con el desempate normal, registrada en `policy_final_mean`. **Política STOP** da preferencia a detenerse cuando ninguna acción tiene Q positiva. Una Q positiva equivocada puede llevar a pérdidas.
+- En cada evaluación se promediaron 20 recorridos por semilla y después las diez medias. La desviación estándar muestral mide variación entre esas diez medias de política STOP. Los 200 recorridos de una fila comparten diez modelos entrenados. Los planes vacíos se cuentan explícitamente.
+- En tabulares se utilizó `stop_policy_mean`. En las redes se repitió la evaluación de los mismos pesos con prioridad de STOP ante Q máxima igual a cero. El comando habitual solo informa `policy_final_mean` para estas redes. En los 1.200 recorridos de las redes con prioridad de STOP se obtuvieron los mismos planes y VAN que en sus pares ordinarios.
+
+### Datos y reproducción
+
+Se preparó cada libro por separado con `tools.prepare_blocks`, orientación `z-max` y columnas `ID=id X=x Y=y Z=z Valor=value`. Git excluye los archivos del cliente. Los nombres de origen y sus huellas SHA-256 permiten comprobar la identidad de los datos sin publicarlos.
+
+| Escenario | Libro de origen | Hoja | SHA-256 del libro |
+|---|---|---|---|
+| 105 | `Bloques105_SinRestricción.xlsx` | 105 Bloques | `60f7b45b25245fda551112f74b174428aef5c2040e4fc5ebe95e913155528aa6` |
+| 495 sin límite | `Bloques495_SinRestricción.xlsx` | 495 Bloques | `26fdcee4dfcc50c9a4b37973be83a40d968128761ca6bec31a102ff48857e4be` |
+| 495 en dos períodos | `Bloques495_2Períodos.xlsx` | 495 Bloques | `2bd9bc6f8045d2ca18770f05fdabb40b41d9221e2b1e602cea7a09d49565a6f0` |
+
+| CSV de bloques | SHA-256 después de la conversión |
+|---|---|
+| 105 | `c404f5fc5d3e2d0bb32842dcf34f22e6bdeb0ff799ae6f1d224a3cdde28f48f3` |
+| 495, ambos libros | `a5021120248c1195ce0cc7de7452ec33c67756d7ee803df96c7a04e28b80e1de` |
+
+Los dos libros de 495 producen los mismos bloques. La diferencia está en los parámetros del problema. Los casos sin límite conservan las precedencias y usan un período, descuento cero y capacidad `null`. El caso de dos períodos usa 108 bloques por período y descuento del 8 %. MILP certificó respectivamente 336.000, 835.842 y 705.436,52 con brecha cero.
+
+Para repetir el ensayo, copiar la carpeta `configs/` completa para conservar los YAML de los modelos. En cada copia, apuntar `data` al CSV correspondiente, usar `solution: null` y ajustar `problem` según el escenario. Conservar las semillas 0–9. Ejecutar `python main.py experiments --config RUTA/config.yml` y `python main.py milp --config RUTA/config.yml`. Comparar las medias sin redondear antes de presentar las cifras.
+
+La ejecución utilizó Python 3.12.13, NumPy 2.5.5, SciPy 1.18.1, scikit-learn 1.10.0, pandas 3.1.2, openpyxl 3.1.5 y PyYAML 6.0.5, con un hilo por biblioteca numérica. La huella `source_sha256` de `code_provenance()` fue `e4da9cb6b78450c06ef517ddeba174709809f86ea29f1111f08bfb6dc8de4707`.
+
+### VAN nominal de los cinco modelos
+
+Las últimas tres columnas corresponden a la política con prioridad de STOP. Los valores se redondean después de calcular los promedios.
+
+| Mina | Modelo | Entrega | Política | Política STOP | Desv. STOP | Rentables | Vacíos | Pérdidas |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 105 | Q-learning | 336.000 | 336.000 | 336.000 | 0 | 200 | 0 | 0 |
+| 105 | Dyna-Q | 336.000 | 336.000 | 336.000 | 0 | 200 | 0 | 0 |
+| 105 | Prioritized Sweeping | 336.000 | 336.000 | 336.000 | 0 | 200 | 0 | 0 |
+| 105 | DQN | 336.000 | 336.000 | 336.000 | 0 | 200 | 0 | 0 |
+| 105 | Double DQN | 336.000 | 332.000 | 332.000 | 12.649 | 200 | 0 | 0 |
+| 495 sin límite | Q-learning | 835.842 | 835.842 | 835.842 | 0 | 200 | 0 | 0 |
+| 495 sin límite | Dyna-Q | 835.842 | −2.864.298 | 835.842 | 0 | 200 | 0 | 0 |
+| 495 sin límite | Prioritized Sweeping | 835.842 | −3.069.802 | 835.842 | 0 | 200 | 0 | 0 |
+| 495 sin límite | DQN | 835.842 | −5.737.045 | −5.737.045 | 6.673.929 | 92 | 0 | 108 |
+| 495 sin límite | Double DQN | 835.842 | −3.704.604 | −3.704.604 | 6.279.013 | 120 | 0 | 80 |
+| 495 en dos períodos | Q-learning | 666.497 | −873.740 | 46.782 | 147.939 | 20 | 180 | 0 |
+| 495 en dos períodos | Dyna-Q | 666.319 | −7.714.945 | 661.408 | 17.805 | 200 | 0 | 0 |
+| 495 en dos períodos | Prioritized Sweeping | 664.303 | −6.665.006 | 664.303 | 13.335 | 200 | 0 | 0 |
+| 495 en dos períodos | DQN | 623.373 | −5.773.557 | −5.773.557 | 5.299.980 | 55 | 0 | 145 |
+| 495 en dos períodos | Double DQN | 634.610 | −5.089.675 | −5.089.675 | 4.784.136 | 60 | 0 | 140 |
+
+### VAN medio con STOP por semilla en 495 bloques y dos períodos
+
+| Semilla | Q-learning | Dyna-Q | Prioritized Sweeping | DQN | Double DQN |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0 | 669.664 | 669.664 | −4.519.054 | −6.068.020 |
+| 1 | 0 | 669.664 | 661.682 | 307.587 | −2.465.140 |
+| 2 | 0 | 669.664 | 669.664 | 231.479 | 591.290 |
+| 3 | 0 | 669.664 | 669.664 | −2.349.874 | 491.277 |
+| 4 | 0 | 669.664 | 669.664 | −11.421.197 | −11.323.833 |
+| 5 | 0 | 636.357 | 628.202 | −11.726.788 | −9.135.695 |
+| 6 | 0 | 669.664 | 674.521 | −11.832.483 | −11.460.990 |
+| 7 | 467.823 | 669.664 | 669.664 | −10.974.964 | −7.642.962 |
+| 8 | 0 | 669.664 | 669.664 | 171.775 | 564.048 |
+| 9 | 0 | 620.417 | 660.643 | −5.622.052 | −4.446.724 |
+
+**¿Qué pasó con 669.664?** Es el VAN redondeado de Dyna-Q en las tres semillas del piloto y en ocho de las diez semillas del cierre. La semilla 5 obtuvo 636.357 y la 9 obtuvo 620.417. La media definitiva es **661.408** (93,76 % del óptimo). En la semilla 0, el primer período consumió los 108 bloques disponibles con un flujo de −1.407.566. Los 24 bloques del segundo aportaron 2.243.408 antes del descuento. El VAN fue −1.407.566 + 2.243.408 / 1,08 = 669.663,63.
+
+**Resultado principal.** Prioritized Sweeping obtuvo la mayor media de política con STOP, **664.303** (94,17 % del óptimo). Dyna-Q y Prioritized Sweeping registraron 200 recorridos rentables cada uno. La diferencia media entre ellos fue 2.895 y es pequeña frente a la variabilidad entre semillas. La comparación describe esta ejecución sin establecer superioridad general.
+
+**Entrega y ejecución.** Q-learning guardó los planes de mayor VAN medio en dos períodos (666.497), pero su política con STOP solo extrajo en la semilla 7. Los otros 180 recorridos quedaron vacíos. En las redes hubo entregas rentables y pérdidas medias al ejecutar la política. Con 105 bloques, Double DQN alcanzó el óptimo en nueve semillas y obtuvo 296.000 en la restante. Sin límite de capacidad en 495, los tres tabulares alcanzaron el óptimo con STOP en las diez semillas.
+
+**Verificación.** Se releyeron los 150 CSV de entrega y los planes de los 6.000 recorridos finales (3.000 ordinarios y 3.000 con prioridad de STOP). Todos fueron factibles y sus VAN recalculados coincidieron con los registros. Los 540 VAN nominales tabulares con STOP de las semillas 0–2 coincidieron con la integración de R3. La evaluación usa valores nominales conocidos en la misma instancia de entrenamiento. La prueba de incertidumbre sigue limitada a las tres semillas del piloto.

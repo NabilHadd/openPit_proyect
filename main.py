@@ -1,10 +1,11 @@
 """Entry point. Every value lives in the YAML given by --config (and the model YAMLs found
 by convention, configs/<key>.yml); the terminal only carries the mode, boolean flags and,
-for evaluate-plan, the plan to evaluate.
+for evaluate-plan or optimize-plan, the input plan.
 
     python main.py milp --config configs/config.yml
     python main.py train --config configs/config.yml          # the model of `train`
     python main.py experiments --config configs/config.yml    # every model of `experiments`
+    python main.py optimize-plan --config configs/config.yml --plan RUTA
     python main.py evaluate-plan --config configs/config.yml [--plan RUTA]
 
 Output folders (local time; _2, _3... if the name exists; `name` of the YAML at the end):
@@ -40,9 +41,12 @@ def parser() -> argparse.ArgumentParser:
     for name, text in (("train", "Entrenar el modelo de train una vez por semilla y exportar sus resultados"),
                        ("experiments", "Entrenar cada modelo de experiments con las mismas semillas y resumirlos"),
                        ("milp", "Certificar el VAN óptimo del problema minero"),
+                       ("optimize-plan", "Mejorar las fechas de un plan factible de hasta dos períodos"),
                        ("evaluate-plan", "Calcular el VAN y verificar la factibilidad de un plan")):
         mode = modes.add_parser(name, help=text, description=text)
         mode.add_argument("--config", default=DEFAULT_CONFIG, help=f"YAML de configuración; default={DEFAULT_CONFIG}")
+        if name == "optimize-plan":
+            mode.add_argument("--plan", required=True, help="CSV del plan a optimizar (order,id,period)")
         if name == "evaluate-plan":
             mode.add_argument("--plan", help="CSV del plan (order,id,period); sin --plan se evalúa la solución del YAML")
     return result
@@ -306,6 +310,38 @@ def run_evaluate_plan(config: RunConfig, plan: str | None = None) -> Path:
     return directory
 
 
+def run_optimize_plan(config: RunConfig, plan: str) -> Path:
+    from src.evaluation.metrics import checked_evaluation
+    from src.evaluation.reschedule import reschedule
+
+    instance = load_inputs(config)
+    original, witness = plan_report(instance, load_solution(project_path(plan), instance.mine))
+    if not original["feasible"]:
+        raise ValueError(f"Plan de entrada inválido: {original['errors']}")
+    start = perf_counter()
+    optimized, iterations = reschedule(instance, witness)
+    seconds = perf_counter() - start
+    evaluation = checked_evaluation(instance, optimized)
+    report = base_report("optimize-plan", config, instance)
+    original["periods"] = period_breakdown(instance, witness)
+    report["original"] = original
+    report["optimized"] = {
+        "npv": evaluation.npv,
+        "gain": evaluation.npv - original["npv"],
+        "periods": period_breakdown(instance, optimized),
+        "iterations": iterations,
+        "seconds": seconds,
+        "feasible": evaluation.feasible,
+    }
+    directory = create_run_directory(project_path(config.output) / "optimize-plan", "optimize-plan", config.name)
+    copy_config(config, directory)
+    write_plan_csv(directory / "original.csv", witness)
+    write_plan_csv(directory / "plan.csv", optimized)
+    write_json(directory / "report.json", report)
+    print(f"VAN original {original['npv']:.6f} → optimizado {evaluation.npv:.6f}. Reporte: {directory / 'report.json'}")
+    return directory
+
+
 def run_milp(config: RunConfig) -> Path:
     from src.evaluation.milp import solve_schedule
 
@@ -337,6 +373,8 @@ def execute(args) -> Path:
         return run_train(config)
     if args.mode == "experiments":
         return run_experiments(config)
+    if args.mode == "optimize-plan":
+        return run_optimize_plan(config, args.plan)
     return run_evaluate_plan(config, args.plan)
 
 

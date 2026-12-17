@@ -249,6 +249,21 @@ class CLITests(unittest.TestCase):
             self.assertEqual(checked_evaluation(instance, plan).npv, report["optimal"]["upper_bound"])
             self.assertIn("scipy", report["runtime"]["dependencies"])
 
+    def test_optimize_plan_preserves_input_and_ignores_yaml_solution(self):
+        with tempfile.TemporaryDirectory() as directory:
+            synthetic_inputs(directory)
+            config = str(write_config(directory, problem={"periods": 2, "discount_rate": 0.1}))
+            source = Path(directory) / "ordered.csv"
+            source.write_text("order,id,period\n1,98,1\n")
+            folder = run("optimize-plan", "--config", config, "--plan", str(source))
+            report = json.loads((folder / "report.json").read_text())
+            self.assertEqual((folder / "original.csv").read_text(), source.read_text())
+            self.assertEqual((folder / "plan.csv").read_text().splitlines()[1], "1,98,0")
+            self.assertAlmostEqual(report["optimized"]["gain"], 2 - 2 / 1.1)
+            write_plan(source, (31,), ordered=True)
+            with self.assertRaisesRegex(ValueError, "Plan de entrada inválido"):
+                run("optimize-plan", "--config", config, "--plan", str(source))
+
     def test_evaluate_plan_with_and_without_order(self):
         with tempfile.TemporaryDirectory() as directory:
             synthetic_inputs(directory)

@@ -11,6 +11,7 @@ params:
   policy_rollouts: 20    # planes construidos con la política aprendida.
   initial_q: zero        # valor inicial de Q: zero = 0 | shared_waste = potencial de estéril repartido
                          # (src/training/potential.py; equivale a reward shaping por potencial)
+  cone_tie_break: economic  # economic: mayor valor del cono pendiente entre Q empatadas | random: sorteo original
   action_space: cone     # cómo se mueve el agente por la mina:
                          #   cursor = movimientos: parte en el bloque inicial y avanza en 6 direcciones
                          #            (cada paso extrae el cono del bloque al que llega). Réplica de Quelopana & Navarra.
