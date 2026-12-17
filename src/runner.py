@@ -107,6 +107,8 @@ def seeds_summary(runs: list[SeedRun]) -> dict:
     """Score over seeds and cost in the model's unit (cost_unit)."""
     scores = [run.score for run in runs]
     interval = mean_interval(scores)
+    fit_times = [run.seconds for run in runs]
+    fit_interval = mean_interval(fit_times)
     units = {run.estimator.cost_unit for run in runs}
     if len(units) != 1:
         raise RuntimeError(f"Las semillas de un mismo modelo deben medir su costo en la misma unidad: {sorted(units)}")
@@ -115,6 +117,8 @@ def seeds_summary(runs: list[SeedRun]) -> dict:
     to_best = mean_interval(c["to_best"][unit] for c in costs)
     return {"seeds": len(runs), "score_max": max(scores), "score_mean": interval["mean"], "score_min": min(scores),
             "score_std": interval["std"], "score_ci95": interval["ci95"], "cost_unit": unit,
+            "fit_seconds_mean": fit_interval["mean"], "fit_seconds_std": fit_interval["std"],
+            "fit_seconds_total": sum(fit_times),
             "cost_spent_mean": mean(c["spent"][unit] for c in costs),
             "cost_to_best_mean": to_best["mean"], "cost_to_best_std": to_best["std"]}
 

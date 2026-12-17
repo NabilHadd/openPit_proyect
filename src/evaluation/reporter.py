@@ -7,12 +7,48 @@ from importlib.metadata import PackageNotFoundError, version
 import json
 from pathlib import Path
 import platform
+from statistics import mean
 import subprocess
 import sys
 
 from configs import PROJECT_ROOT
 from src.data.dataset import SOLUTION_COLUMNS, Mine
 from src.evaluation.metrics import Plan
+
+
+def policy_metrics(diagnostics: list[dict]) -> dict:
+    """Aggregate evaluation modes separately from the plan delivered by predict()."""
+    if not all("best_checkpoint" in d for d in diagnostics):
+        return {}
+    result = {
+        "best_observed_mean": mean(d["best_observed"]["npv"] for d in diagnostics),
+        "policy_final_mean": mean(d["policy"]["npv_mean"] for d in diagnostics),
+        "policy_checkpoint_mean": mean(d["best_checkpoint"]["npv_mean"] for d in diagnostics),
+    }
+    if all("stop_policy" in d for d in diagnostics):
+        result["stop_policy_mean"] = mean(d["stop_policy"]["npv_mean"] for d in diagnostics)
+        for name in ("policy", "stop_policy"):
+            result[f"{name}_empty_rate"] = mean(d[name]["empty_rate"] for d in diagnostics)
+    if all("seconds_per_rollout" in d.get("stop_policy", {}) for d in diagnostics):
+        result["stop_rollout_seconds_mean"] = mean(d["stop_policy"]["seconds_per_rollout"] for d in diagnostics)
+    if all("best_stop_checkpoint" in d for d in diagnostics):
+        result["stop_policy_checkpoint_mean"] = mean(d["best_stop_checkpoint"]["npv_mean"] for d in diagnostics)
+    if all("pair_reuse" in d.get("training", {}) for d in diagnostics):
+        result.update(tabular_summary(diagnostics))
+    return result
+
+
+def tabular_summary(diagnostics: list[dict]) -> dict:
+    training = [d["training"] for d in diagnostics]
+    result = {
+        "repeat_transition_rate": mean(t["pair_reuse"]["repeat_rate"] for t in training),
+        "single_visit_pair_rate": mean(t["pairs_visited_once"] for t in training),
+    }
+    for event in ("first_profitable_prefix", "first_profitable_episode"):
+        hits = [t[event]["transition"] for t in training if t[event] is not None]
+        result[f"{event}_seeds"] = len(hits)
+        result[f"{event}_transition_mean"] = mean(hits) if hits else None
+    return result
 
 
 def write_json(path: Path, payload):

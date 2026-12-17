@@ -80,6 +80,8 @@ class ExperimentsTests(unittest.TestCase):
             self.assertEqual((rows["q_learning"]["status"], rows["q_learning"]["seeds"]), ("ok", "2"))
             self.assertEqual(rows["q_learning"]["reached_reference"], f"{ok['summary']['reached_reference']}/2")
             self.assertEqual(rows["fixed_test"]["seeds"], "1")
+            self.assertEqual(rows["fixed_test"]["fit_seconds_std"], "")
+            self.assertEqual(rows["exploding_test"]["fit_seconds_mean"], "")
             self.assertEqual(rows["fixed_test"]["ci95_low"], "")
             self.assertEqual(rows["exploding_test"]["status"], "error")
             self.assertTrue(rows["exploding_test"]["error"].startswith("RuntimeError: falla a propósito"))
@@ -100,15 +102,38 @@ class ExperimentsTests(unittest.TestCase):
                                     "target_update": 100}}}
         with tempfile.TemporaryDirectory() as directory:
             experiments_config(directory, [])  # data and reference
+            cheap["q_learning"] = {"params": dict(FAST["params"])}
             cheap["double_dqn"] = cheap["dqn"]
+            config = write_config(directory, experiments=list(cheap), seeds=[9, 10])
             for key, values in cheap.items():
                 values["params"]["action_space"] = "cone"
                 Path(directory, f"{key}.yml").write_text(yaml.safe_dump(values))
-            config = write_config(directory, experiments=list(cheap), seeds=[9, 10])
             result = run("experiments", "--config", str(config))
             models = {e["model"]: e for e in json.loads((result / "summary.json").read_text())["models"]}
             self.assertEqual({k: e["status"] for k, e in models.items()}, dict.fromkeys(cheap, "ok"))
             self.assertEqual((models["dqn"]["seeds"], models["dqn"]["cost_unit"]), ([9, 10], "transitions"))
+            with (result / "summary.csv").open(newline="") as handle:
+                rows = {row["model"]: row for row in csv.DictReader(handle)}
+            for key, entry in models.items():
+                with self.subTest(model=key):
+                    report = json.loads((result / key / "report.json").read_text())
+                    diagnostics = [seed["diagnostics"] for seed in report["seeds"]]
+                    for column, metric in (("stop_policy_mean", "stop_policy"),
+                                           ("stop_policy_checkpoint_mean", "best_stop_checkpoint")):
+                        expected = sum(d[metric]["npv_mean"] for d in diagnostics) / len(diagnostics)
+                        self.assertAlmostEqual(float(rows[key][column]), expected)
+                        self.assertAlmostEqual(entry["summary"][column], expected)
+                    self.assertEqual(rows[key]["repeat_transition_rate"] == "", key in ("dqn", "double_dqn"))
+                    self.assertIn("best_periods", diagnostics[0]["stop_policy"])
+                    total = sum(seed["seconds"] for seed in report["seeds"])
+                    stop_time = sum(d["stop_policy"]["seconds_per_rollout"] for d in diagnostics)
+                    for field, expected in (("fit_seconds_total", total),
+                                            ("fit_seconds_mean", total / len(diagnostics)),
+                                            ("stop_rollout_seconds_mean", stop_time / len(diagnostics))):
+                        self.assertGreaterEqual(expected, 0)
+                        self.assertAlmostEqual(float(rows[key][field]), expected)
+                        self.assertAlmostEqual(entry["summary"][field], expected)
+                        self.assertAlmostEqual(report["summary"][field], expected)
             self.assertEqual(models["dyna_q"]["seeds"], [9, 10])
             row = json.loads((result / "dyna_q" / "report.json").read_text())["seeds"][0]
             self.assertEqual(row["cost"]["spent"]["planning_updates"], 900)

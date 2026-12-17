@@ -4,6 +4,7 @@ from pathlib import Path
 from statistics import mean
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from sklearn.exceptions import NotFittedError
 
@@ -106,8 +107,18 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             cost(model, run.score)  # cost_unit missing from counters_
 
+    def test_fit_time_is_aggregated_from_each_seed(self):
+        with patch("src.runner.perf_counter", side_effect=[10, 11, 20, 23, 30, 32]):
+            runs = fit_seeds(tiny_instance(), cheap(), [0, 1, 2])
+        self.assertEqual([seed_row(run)["seconds"] for run in runs], [1, 3, 2])
+        summary = seeds_summary(runs)
+        self.assertEqual(summary["fit_seconds_total"], 6)
+        self.assertEqual(summary["fit_seconds_mean"], 2)
+        self.assertEqual(summary["fit_seconds_std"], 1)
+
     def test_one_seed_summary_has_no_spread(self):
         summary = seeds_summary(fit_seeds(tiny_instance(), cheap(), [0]))
+        self.assertIsNone(summary["fit_seconds_std"])
         self.assertIsNone(summary["score_std"])
         self.assertIsNone(summary["score_ci95"])
 

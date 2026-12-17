@@ -1,5 +1,6 @@
 """Training schedules, Double DQN and the independent schedule benchmark."""
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import tempfile
@@ -119,6 +120,47 @@ class TrainingTests(unittest.TestCase):
                 output = np.maximum(output, 0)
         step = checkpoint["evaluation"]["transitions"]
         np.testing.assert_allclose(output.ravel(), predictions[step])
+
+    def test_stop_time_uses_only_the_final_batch_and_counts_empty_plans(self):
+        model = DQNEstimator(transitions=2, policy_rollouts=4, warmup=10)
+        with patch("src.training.monitor.perf_counter", side_effect=[1, 5, 10, 12]):
+            model.fit(two_blocks())
+        stop = model.diagnostics()["stop_policy"]
+        self.assertEqual(stop["empty_rollouts"], 4)
+        self.assertEqual(stop["seconds_per_rollout"], 0.5)
+        self.assertNotIn("seconds_per_rollout", model.monitor_.history[-1]["stop_policy"])
+
+    def test_stop_and_ordinary_select_independent_weights_before_the_final_step(self):
+        model = DQNEstimator(transitions=3, policy_rollouts=1).fit(two_blocks())
+        monitor = PolicyMonitor(model.instance_, model.action_space, 3)
+        template = model.policy_[0]
+
+        def rollout(env, index, *, stop_on_tie):
+            value = stop if stop_on_tie else ordinary
+            return replace(template, evaluation=replace(template.evaluation, npv=value))
+
+        for step, (ordinary, stop) in enumerate([(10, 0), (-20, 10), (0, 10)], start=1):
+            with patch.object(model, "policy_weights", return_value={"step": step}):
+                model.policy_, model.stop_policy_ = monitor.evaluate(model, step, rollout)
+        with tempfile.TemporaryDirectory() as directory:
+            monitor.save(model, Path(directory))
+            for filename, expected_step in (("checkpoint.json", 1), ("checkpoint_stop.json", 2)):
+                checkpoint = json.loads(Path(directory, filename).read_text())
+                self.assertEqual(checkpoint["stop_on_tie"], expected_step == 2)
+                self.assertEqual(checkpoint["evaluation"]["transitions"], expected_step)
+                self.assertEqual(checkpoint["evaluation"]["npv_mean"], 10)
+                self.assertEqual(checkpoint["weights"]["step"], expected_step)
+
+    def test_network_stop_priority_only_applies_when_no_positive_action_exists(self):
+        for estimator in (DQNEstimator, DoubleDQNEstimator):
+            model = estimator(transitions=1, policy_rollouts=1, action_space="cone").fit(two_blocks())
+            for value in (-1, 0, 1):
+                with self.subTest(model=estimator.__name__, value=value):
+                    with patch.object(model, "q_values", side_effect=lambda rows: np.full(len(rows), value)):
+                        result = model._policy_rollout(model.monitor_.env, model.instance_, 0, stop_on_tie=True)
+                    self.assertEqual(bool(result.plan.extractions), value > 0)
+                    if value > 0:
+                        self.assertEqual(result.evaluation.npv, -20)
 
     def test_tabular_checkpoint_stays_at_first_equal_mean(self):
         instance = MineInstance(Mine((Block(1, 0, 0, 1, 10),)), Precedences({1: ()}))

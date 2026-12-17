@@ -46,7 +46,6 @@ from dataclasses import asdict, dataclass, replace
 import math
 from pathlib import Path
 import random
-from statistics import mean
 from typing import ClassVar
 
 from sklearn.utils.validation import check_is_fitted
@@ -55,11 +54,11 @@ from configs import integer
 from src.data.dataset import Mine
 from src.data.instance import MineInstance
 from src.envs.mine_env import ACTION_SPACES, STOP, MineEnv, State
-from src.evaluation.metrics import Evaluation, Plan, checked_evaluation, same_value
+from src.evaluation.metrics import Plan, checked_evaluation, same_value
 from src.evaluation.reporter import write_json
 from src.models.base import MineEstimator
 from src.models.exploration import SCHEDULES, epsilon_at
-from src.training.monitor import PolicyMonitor
+from src.training.monitor import EpisodeRecord, ObservedPlan, PolicyMonitor, TabularRollout, compare_policy
 from src.training.potential import SharedWastePotential
 
 INITIAL_Q = ("zero", "shared_waste")
@@ -125,62 +124,6 @@ class PositionKey:
     steps_left: int
 
 
-@dataclass(frozen=True)
-class ObservedPlan:
-    plan: Plan
-    evaluation: Evaluation
-    episode: int | None
-    step: int        # step within its episode
-
-
-@dataclass(frozen=True)
-class EpisodeRecord:
-    episode: int
-    steps: int
-    npv: float
-    end: str  # stop | all_extracted | step_limit | episode_cap | budget
-
-
-@dataclass(frozen=True)
-class PolicyRollout:
-    rollout: int
-    plan: Plan
-    evaluation: Evaluation
-    steps: int
-    end: str
-    tie_decisions: int
-    all_zero_decisions: int
-    unseen_state_decisions: int
-
-
-@dataclass(frozen=True)
-class TabularRollout(PolicyRollout):
-    stop_reason: str | None
-
-
-def policy_summary(rollouts: tuple[TabularRollout, ...]) -> dict:
-    values = [r.evaluation.npv for r in rollouts]
-    decisions = sum(r.steps for r in rollouts)
-    empty = sum(not r.plan.extractions for r in rollouts)
-    return {
-        "rollouts": len(values),
-        "npv_mean": mean(values),
-        "npv_min": min(values),
-        "npv_max": max(values),
-        "profitable_rollouts": sum(value > 0 for value in values),
-        "negative_rollouts": sum(value < 0 for value in values),
-        "empty_rollouts": empty,
-        "empty_rate": empty / len(values),
-        "immediate_stops": sum(r.end == STOP and r.steps == 1 for r in rollouts),
-        "ends": dict(Counter(r.end for r in rollouts)),
-        "stop_reasons": dict(Counter(r.stop_reason for r in rollouts if r.stop_reason)),
-        "tie_decisions": sum(r.tie_decisions for r in rollouts) / decisions,
-        "all_zero_decisions": sum(r.all_zero_decisions for r in rollouts) / decisions,
-        "unseen_state_decisions": sum(r.unseen_state_decisions for r in rollouts) / decisions,
-        "episode_cap_rollouts": sum(r.end == "episode_cap" for r in rollouts),
-    }
-
-
 class TabularQ(MineEstimator):
     """Subclasses define __init__ with every field of their params dataclass plus random_state."""
     name = "spatial-cone-tabular"
@@ -203,8 +146,8 @@ class TabularQ(MineEstimator):
         self.first_profitable_prefix_ = None
         self.first_profitable_episode_ = None
 
-        def rollout(evaluation_env, index):
-            return self._policy_rollout(evaluation_env, instance, visited, index)
+        def rollout(evaluation_env, index, *, stop_on_tie):
+            return self._policy_rollout(evaluation_env, instance, visited, index, stop_on_tie=stop_on_tie)
 
         history = []
         transitions = 0
@@ -235,14 +178,8 @@ class TabularQ(MineEstimator):
                                 "npv": checked_evaluation(instance, env.plan).npv,
                             }
                 if transitions in self.monitor_.points:
-                    self.policy_ = self.monitor_.evaluate(self, transitions, rollout)
-                    self.stop_policy_ = tuple(
-                        self._policy_rollout(self.monitor_.env, instance, visited, index, stop_on_tie=True)
-                        for index in range(self.policy_rollouts)
-                    )
-                    record = self.monitor_.history[-1]
-                    record["policy"] = policy_summary(self.policy_)
-                    record["stop_policy"] = policy_summary(self.stop_policy_)
+                    self.policy_, self.stop_policy_ = self.monitor_.evaluate(self, transitions, rollout)
+
                 state, actions = following, next_actions
             final = checked_evaluation(instance, env.plan)
             if not same_value(total, final.npv):
@@ -300,17 +237,14 @@ class TabularQ(MineEstimator):
                          "episode_ends": dict(sorted(Counter(e.end for e in self.history_).items())),
                          "unique_states": self.unique_states_, "unique_pairs": self.unique_pairs_,
                          "pairs_visited_once": self.pairs_visited_once_ / self.unique_pairs_},
-            "best_checkpoint": self.monitor_.best,
+            **self.monitor_.diagnostics(self),
             "best_observed": {"npv": best.evaluation.npv, "episode": best.episode, "step": best.step,
                               "blocks": len(best.plan.extractions)},
-            "policy": policy_summary(self.policy_),
-            "stop_policy": policy_summary(self.stop_policy_),
         }
 
     def save_artifacts(self, folder: Path) -> None:
         check_is_fitted(self, "best_observed_")
         self.monitor_.save(self, Path(folder), extra_history={
-            "stop_policy_rollouts": [asdict(r) for r in self.stop_policy_],
             "training": self.diagnostics()["training"],
         })
         write_json(Path(folder) / "q-table.json", q_table_payload(self))
@@ -322,9 +256,7 @@ class TabularQ(MineEstimator):
         """Policy rollouts whose VAN matches the reference; policy_always_matches is 1 when
         all of them do, so its total over seeds counts the seeds whose policy always matches."""
         check_is_fitted(self, "best_observed_")
-        matches = sum(same_value(r.evaluation.npv, reference_npv) for r in self.policy_)
-        return {"policy_matches": matches, "policy_rollouts": len(self.policy_),
-                "policy_always_matches": int(matches == len(self.policy_))}
+        return compare_policy(self.policy_, reference_npv)
 
     # --- hooks for subclasses -------------------------------------------------------------
 

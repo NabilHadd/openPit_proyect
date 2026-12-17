@@ -917,7 +917,7 @@ El objetivo es medir el rendimiento después de integrar el desempate económico
 - Se usaron los estimadores y `fit_seeds` del repositorio, en procesos independientes por combinación. La solución del cliente quedó fuera de las entradas. Se verificaron las precedencias, la capacidad y el VAN de los planes entregados y de los recorridos finales. La optimización temporal O1 quedó fuera de todas las cifras.
 - **Entrega** es la media del mejor plan conservado por semilla, incluido el plan vacío. Se lee en `score_mean`. **Política** es la media de los recorridos finales sin explorar, con el desempate normal, registrada en `policy_final_mean`. **Política STOP** da preferencia a detenerse cuando ninguna acción tiene Q positiva. Una Q positiva equivocada puede llevar a pérdidas.
 - En cada evaluación se promediaron 20 recorridos por semilla y después las diez medias. La desviación estándar muestral mide variación entre esas diez medias de política STOP. Los 200 recorridos de una fila comparten diez modelos entrenados. Los planes vacíos se cuentan explícitamente.
-- En tabulares se utilizó `stop_policy_mean`. En las redes se repitió la evaluación de los mismos pesos con prioridad de STOP ante Q máxima igual a cero. El comando habitual solo informa `policy_final_mean` para estas redes. En los 1.200 recorridos de las redes con prioridad de STOP se obtuvieron los mismos planes y VAN que en sus pares ordinarios.
+- En tabulares se utilizó `stop_policy_mean`. En las redes se repitió la evaluación de los mismos pesos con prioridad de STOP ante Q máxima igual a cero. En esa versión, el comando habitual solo informaba `policy_final_mean` para estas redes. En los 1.200 recorridos de las redes con prioridad de STOP se obtuvieron los mismos planes y VAN que en sus pares ordinarios.
 
 ### Datos y reproducción
 
@@ -984,3 +984,134 @@ Las últimas tres columnas corresponden a la política con prioridad de STOP. Lo
 **Entrega y ejecución.** Q-learning guardó los planes de mayor VAN medio en dos períodos (666.497), pero su política con STOP solo extrajo en la semilla 7. Los otros 180 recorridos quedaron vacíos. En las redes hubo entregas rentables y pérdidas medias al ejecutar la política. Con 105 bloques, Double DQN alcanzó el óptimo en nueve semillas y obtuvo 296.000 en la restante. Sin límite de capacidad en 495, los tres tabulares alcanzaron el óptimo con STOP en las diez semillas.
 
 **Verificación.** Se releyeron los 150 CSV de entrega y los planes de los 6.000 recorridos finales (3.000 ordinarios y 3.000 con prioridad de STOP). Todos fueron factibles y sus VAN recalculados coincidieron con los registros. Los 540 VAN nominales tabulares con STOP de las semillas 0–2 coincidieron con la integración de R3. La evaluación usa valores nominales conocidos en la misma instancia de entrenamiento. La prueba de incertidumbre sigue limitada a las tres semillas del piloto.
+
+## Integración de la evaluación con STOP después del cierre nominal
+
+**Problema.** En el cierre se evaluaron las redes con prioridad de STOP por separado.
+Los tabulares ya registraban ambas políticas, pero el monitor elegía los pesos según la
+media ordinaria. Recuperar ese checkpoint y activar STOP podía producir un VAN distinto
+del publicado para la política final.
+
+**Cambio.** En `train` y `experiments`, los cinco modelos usan el mismo `PolicyMonitor`.
+Cada evaluación compara ambas reglas sobre los mismos pesos, con un simulador separado
+del entrenamiento y semillas de evaluación emparejadas. La prioridad de STOP solo
+resuelve empates con el valor cero de detenerse. Una acción con Q positiva sigue siendo
+elegible aunque su recompensa inmediata sea negativa. El VAN conserva las pérdidas.
+El reporte calcula las métricas de visitas y reutilización únicamente para los tabulares.
+
+| Pregunta | Media entre semillas | Evidencia por semilla |
+|---|---|---|
+| ¿Qué plan entrega el entrenamiento? | `score_mean` | `best_observed.csv` |
+| ¿Cómo terminó la política ordinaria? | `policy_final_mean` | `training.json → policy_rollouts` |
+| ¿Cómo terminó la política con STOP? | `stop_policy_mean` | `training.json → stop_policy_rollouts` |
+| ¿Qué pesos tuvieron la mejor media ordinaria? | `policy_checkpoint_mean` | `checkpoint.json` |
+| ¿Qué pesos tuvieron la mejor media con STOP? | `stop_policy_checkpoint_mean` | `checkpoint_stop.json` |
+
+Cada checkpoint conserva la primera evaluación que alcanzó su máximo por semilla.
+`stop_policy_best.csv` contiene un único recorrido de la evaluación final con STOP.
+Para reproducir la media se necesitan todos los recorridos. Los conteos históricos
+`policy_matches` y la curva de política en `training.svg` siguen usando la regla ordinaria.
+
+**Comprobación puntual.** Se ejecutó `main.py experiments` con 495 bloques, dos períodos,
+semilla 6, 20.000 transiciones por modelo y sin plan de referencia. Frente al registro
+nominal coincidieron los cinco VAN entregados, los diagnósticos de entrenamiento y los
+200 recorridos finales en VAN, bloques, orden y períodos (20 por regla y modelo).
+En Dyna-Q, el checkpoint ordinario se eligió en la transición 8.000 y con STOP daba 0.
+El checkpoint específico de STOP se eligió en la 12.000 y alcanzó 669.663,63, valor que
+también se mantuvo al terminar en la 20.000.
+
+**Conclusión.** La corrección permite recuperar pesos según el criterio que se quiere
+ejecutar. La comparación nominal sigue usando la política final con STOP. Elegir el mejor
+checkpoint introduce sesgo de selección. Esta verificación puntual conserva la tabla
+histórica de diez semillas y deja fuera los pilotos descartados y el ajuste de hiperparámetros.
+
+## Tiempo de cómputo como KPI
+
+**Fundamento.** Dos modelos con el mismo número de transiciones pueden consumir tiempos
+distintos por planificación, actualizaciones neuronales o evaluación. El costo de entrenar
+y el de generar un plan responden a preguntas diferentes.
+
+**Implementación.** `train` y `experiments` reutilizan el cronómetro de `fit_seeds` para
+reportar `fit_seconds_mean`, `fit_seconds_std` y `fit_seconds_total`. El monitor cronometra
+los recorridos con STOP que ya ejecuta. Divide el tiempo del último lote por su cantidad
+de recorridos y el reporte promedia ese valor entre semillas en `stop_rollout_seconds_mean`.
+El tiempo por plan incluye simulación y validación y forma parte del ajuste. Los archivos
+de política y los criterios de selección se mantienen independientes del reloj.
+
+**Conclusión.** La comparación combina VAN, frecuencia de planes vacíos y tiempo
+transcurrido en el equipo de prueba. Una política que detiene la extracción de inmediato
+puede ser rápida y aportar un VAN nulo. La duración por plan tampoco mide la latencia de
+una decisión individual en terreno. El cierre histórico conserva sus resultados originales.
+
+<a id="cierre-pipeline"></a>
+## 14. Resultados finales del pipeline con tiempos de cómputo
+
+El 17 de diciembre de 2026 se repitió la comparación de la [sección 13](#nominal-10) con `main.py experiments` y la evaluación STOP integrada. El resultado económico se reprodujo en los tres escenarios. La nueva ejecución aporta tiempos para los cinco modelos. Las dos ejecuciones comparten las mismas semillas y no constituyen muestras independientes.
+
+**Resultado principal.** En 495 bloques y dos períodos, Prioritized Sweeping obtuvo el mayor VAN medio de política con STOP (664.303) y tardó 20,68 s por ajuste. Dyna-Q obtuvo 661.408 y tardó 27,10 s. Dyna-Q generó el plan con STOP en menos tiempo (6,36 frente a 8,95 ms). La diferencia de VAN es pequeña respecto a la variación entre semillas. Q-learning entregó el mejor plan medio observado durante el entrenamiento (666.497), pero al ejecutar su política con STOP dejó vacíos 180 de 200 recorridos. Esa frecuencia explica en parte su bajo tiempo por plan.
+
+### Cómo leer las tablas
+
+- **Entrega** es el VAN medio del mejor plan observado por semilla (`score_mean`). **STOP** es el VAN medio de la política al terminar el entrenamiento (`stop_policy_mean`), incluidos los planes vacíos y las pérdidas. Se excluyen la selección del mejor checkpoint, O1 y R5.
+- **Brecha** se calcula por separado para cada VAN mediante `100 × (óptimo − VAN) / |óptimo|`. Una pérdida produce una brecha mayor al 100 % en estos casos. Se usaron valores sin redondear y la función `gap_percent` del proyecto. El campo `gap_percent_mean` del pipeline compara la entrega con la referencia suministrada. En los dos casos sin referencia se calculó la brecha de la tabla a partir del certificado MILP.
+- **Ajuste** indica media ± desviación estándar muestral de los segundos de `fit` entre diez semillas, con las evaluaciones periódicas incluidas. **ms/plan** mide la simulación y validación de un recorrido completo de la política STOP final. Es parte del ajuste. **Total** incluye los diez ajustes, la entrega y los archivos del modelo, medidos por `seconds` en `summary.csv`.
+
+### 105 bloques sin límite
+
+MILP certificó **336.000** con brecha de resolución cero. Se usó un período, descuento cero y capacidad ilimitada, con las precedencias originales y sin plan de referencia externo.
+
+| Modelo | Entrega | Brecha entrega | STOP | Brecha STOP | Ajuste (s) | ms/plan | Total (s) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Q-learning | 336.000 | 0,00 % | 336.000 | 0,00 % | 1,52 ± 0,02 | 0,23 | 15,96 |
+| Dyna-Q | 336.000 | 0,00 % | 336.000 | 0,00 % | 5,70 ± 0,11 | 0,24 | 57,90 |
+| Prioritized Sweeping | 336.000 | 0,00 % | 336.000 | 0,00 % | 1,90 ± 0,05 | 0,25 | 20,05 |
+| DQN | 336.000 | 0,00 % | 336.000 | 0,00 % | 10,70 ± 0,12 | 5,12 | 107,19 |
+| Double DQN | 336.000 | 0,00 % | 332.000 | 1,19 % | 12,83 ± 0,89 | 3,61 | 128,45 |
+
+Los cinco modelos entregaron planes óptimos. Double DQN fue el único cuya media de política quedó por debajo del óptimo.
+
+### 495 bloques sin límite
+
+MILP certificó **835.842** con brecha de resolución cero. Se usó un período, descuento cero y capacidad ilimitada, con las precedencias originales y sin plan de referencia externo.
+
+| Modelo | Entrega | Brecha entrega | STOP | Brecha STOP | Ajuste (s) | ms/plan | Total (s) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Q-learning | 835.842 | 0,00 % | 835.842 | 0,00 % | 6,98 ± 0,45 | 1,66 | 84,19 |
+| Dyna-Q | 835.842 | 0,00 % | 835.842 | 0,00 % | 25,37 ± 9,44 | 5,64 | 272,96 |
+| Prioritized Sweeping | 835.842 | 0,00 % | 835.842 | 0,00 % | 19,31 ± 7,20 | 5,74 | 214,78 |
+| DQN | 835.842 | 0,00 % | −5.737.045 | 786,38 % | 19,83 ± 1,25 | 28,10 | 198,68 |
+| Double DQN | 835.842 | 0,00 % | −3.704.604 | 543,22 % | 26,10 ± 3,93 | 28,54 | 261,34 |
+
+Los cinco modelos encontraron un plan óptimo en cada semilla. Solo los tres tabulares reprodujeron el óptimo en todos los recorridos con STOP.
+
+### 495 bloques en dos períodos
+
+MILP certificó **705.436,52** con brecha de resolución cero. La referencia del cliente fue factible y coincidió con el óptimo. Se verificó después de entrenar. Usó 107 y 25 bloques respectivamente, con capacidad de 108 por período y descuento del 8 %.
+
+| Modelo | Entrega | Brecha entrega | STOP | Brecha STOP | Ajuste (s) | ms/plan | Total (s) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Q-learning | 666.497 | 5,52 % | 46.782 | 93,37 % | 11,14 ± 0,29 | 1,24 | 123,31 |
+| Dyna-Q | 666.319 | 5,55 % | 661.408 | 6,24 % | 27,10 ± 2,49 | 6,36 | 284,50 |
+| Prioritized Sweeping | 664.303 | 5,83 % | 664.303 | 5,83 % | 20,68 ± 6,64 | 8,95 | 221,05 |
+| DQN | 623.373 | 11,63 % | −5.773.557 | 918,44 % | 20,18 ± 1,19 | 29,82 | 202,20 |
+| Double DQN | 634.610 | 10,04 % | −5.089.675 | 821,49 % | 24,35 ± 0,60 | 28,21 | 243,84 |
+
+DQN y Double DQN conservaron planes rentables, pero sus políticas con STOP tuvieron pérdidas en 145 y 140 de los 200 recorridos, respectivamente. STOP no revierte las pérdidas acumuladas.
+
+### Ejecución y trazabilidad
+
+Se ejecutaron en serie 150 entrenamientos de 20.000 transiciones, tres millones en total. Se usaron las semillas 0–9, 20 recorridos finales por regla y semilla, y los cinco YAML de modelos de `configs/` sin ajustes. El caso de dos períodos usó `configs/config.yml` con la solución del cliente. Para los otros casos se copiaron los YAML y se cambiaron únicamente los datos, el nombre, la referencia y las condiciones del escenario. Se ejecutó `main.py milp` con la configuración de cada caso.
+
+Se verificaron la factibilidad y el VAN de los 150 planes entregados y 6.000 recorridos finales. Los VAN de entrega coincidieron con el cierre anterior y los 6.000 recorridos reprodujeron VAN, bloques, orden y períodos. Las medias de VAN y los tiempos se contrastaron entre los reportes individuales y los resúmenes JSON y CSV.
+
+El entorno fue macOS 27.2.1 arm64, Python 3.12.13, NumPy 2.5.5, SciPy 1.18.1 y scikit-learn 1.10.0, con un hilo por biblioteca numérica. Los reportes registraron `c53534f` con cambios locales y la misma huella de código `15d9850b7b6959cb79f7ed32349806bdc45f49d6641c55daff5d8be83aaaf90e`.
+
+**Límite de la comparación temporal.** El equipo entró en reposo durante parte del ensayo. Se informan los tiempos originales de `perf_counter()`, que en este equipo excluyeron intervalos de suspensión. Los totales difieren de la duración de calendario. Los tiempos orientan sobre el costo en esta ejecución y pueden variar con la carga y las condiciones del equipo.
+
+Los directorios siguientes son locales y están excluidos de Git. En cada carpeta de experimentos se conservan `summary.csv`, `summary.json` y los reportes por modelo. Cada certificado se encuentra en el correspondiente `report.json` de MILP.
+
+| Escenario | Experimentos | Certificado |
+|---|---|---|
+| 105 bloques sin límite | `artifacts/experiments/2026-12-17_14-38_experiments_nominal_105` | `artifacts/milp/2026-12-17_14-38_milp_nominal_105` |
+| 495 bloques sin límite | `artifacts/experiments/2026-12-17_14-44_experiments_nominal_495` | `artifacts/milp/2026-12-17_14-44_milp_nominal_495` |
+| 495 bloques en dos períodos | `artifacts/experiments/2026-12-17_13-57_experiments` | `artifacts/milp/2026-12-17_14-38_milp` |

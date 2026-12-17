@@ -18,7 +18,6 @@ Output folders (local time; _2, _3... if the name exists; `name` of the YAML at 
 import argparse
 from pathlib import Path
 import shutil
-from statistics import mean
 from time import perf_counter
 import traceback
 
@@ -28,8 +27,8 @@ from src.data.dataset import Solution, load_mine, load_solution
 from src.data.instance import MineInstance
 from src.data.precedences import order_selection, pit_precedences
 from src.evaluation.metrics import Extraction, Plan, evaluate_plan, period_breakdown, same_value
-from src.evaluation.reporter import (code_provenance, create_run_directory, mine_metadata, runtime_metadata, write_json,
-                                     write_plan_csv, write_rows_csv)
+from src.evaluation.reporter import (code_provenance, create_run_directory, mine_metadata, policy_metrics, runtime_metadata,
+                                     write_json, write_plan_csv, write_rows_csv)
 from src.models.base import MineEstimator
 from src.models.register import build_estimator, load_models
 from src.runner import compare_reference, fit_seeds, hyperparameters, seed_row, seeds_summary
@@ -124,20 +123,7 @@ def model_report(mode: str, config: RunConfig, instance: MineInstance, key: str,
     for run, row in zip(runs, rows, strict=True):
         delivered = run.estimator.predict(instance)
         row["delivered"] = {"npv": run.score, "periods": period_breakdown(instance, delivered)}
-        if "best_checkpoint" in row["diagnostics"]:
-            policy = run.estimator.policy_
-            best = max(policy, key=lambda rollout: rollout.evaluation.npv)
-            row["diagnostics"]["policy"]["best_periods"] = period_breakdown(instance, best.plan)
-            if "stop_policy" in row["diagnostics"]:
-                best_stop = max(run.estimator.stop_policy_, key=lambda r: r.evaluation.npv)
-                row["diagnostics"]["stop_policy"]["best_periods"] = period_breakdown(instance, best_stop.plan)
-    if all("best_checkpoint" in row["diagnostics"] for row in rows):
-        diagnostics = [row["diagnostics"] for row in rows]
-        summary["best_observed_mean"] = mean(d["best_observed"]["npv"] for d in diagnostics)
-        summary["policy_final_mean"] = mean(d["policy"]["npv_mean"] for d in diagnostics)
-        summary["policy_checkpoint_mean"] = mean(d["best_checkpoint"]["npv_mean"] for d in diagnostics)
-        if all("stop_policy" in d for d in diagnostics):
-            summary.update(tabular_summary(diagnostics))
+    summary.update(policy_metrics([row["diagnostics"] for row in rows]))
     reference = None
     if reference_file is not None:
         reference, witness = plan_report(instance, load_solution(reference_file, instance.mine))
@@ -153,7 +139,12 @@ def model_report(mode: str, config: RunConfig, instance: MineInstance, key: str,
 def print_model(report: dict):
     rows, summary = report["seeds"], report["summary"]
     for row in rows:
-        print(f"  Semilla {row['seed']}: VAN del plan entregado={row['score']:g} ({row['blocks']} bloques)")
+        print(f"  Semilla {row['seed']}: VAN del plan entregado={row['score']:g} ({row['blocks']} bloques), "
+              f"ajuste={row['seconds']:.3f} s")
+    print(f"  Tiempo de ajuste con evaluaciones: {summary['fit_seconds_mean']:.3f} s por semilla, "
+          f"{summary['fit_seconds_total']:.3f} s en total")
+    if "stop_rollout_seconds_mean" in summary:
+        print(f"  Política final con STOP: {summary['stop_rollout_seconds_mean'] * 1000:.3f} ms por plan")
     if "reference_npv" in summary:
         counts = "".join(f"; {name}={total}" for name, total in summary["reference"].items())
         gap = summary["gap_percent_mean"]
@@ -182,24 +173,10 @@ def run_train(config: RunConfig) -> Path:
     return directory
 
 
-def tabular_summary(diagnostics: list[dict]) -> dict:
-    training = [d["training"] for d in diagnostics]
-    result = {
-        "stop_policy_mean": mean(d["stop_policy"]["npv_mean"] for d in diagnostics),
-        "policy_empty_rate": mean(d["policy"]["empty_rate"] for d in diagnostics),
-        "stop_policy_empty_rate": mean(d["stop_policy"]["empty_rate"] for d in diagnostics),
-        "repeat_transition_rate": mean(t["pair_reuse"]["repeat_rate"] for t in training),
-        "single_visit_pair_rate": mean(t["pairs_visited_once"] for t in training),
-    }
-    for event in ("first_profitable_prefix", "first_profitable_episode"):
-        hits = [t[event]["transition"] for t in training if t[event] is not None]
-        result[f"{event}_seeds"] = len(hits)
-        result[f"{event}_transition_mean"] = mean(hits) if hits else None
-    return result
+TIMING_COLUMNS = ("fit_seconds_mean", "fit_seconds_std", "fit_seconds_total", "stop_rollout_seconds_mean")
 
-
-TABULAR_COLUMNS = (
-    "stop_policy_mean", "policy_empty_rate", "stop_policy_empty_rate",
+POLICY_COLUMNS = (
+    "stop_policy_mean", "stop_policy_checkpoint_mean", "policy_empty_rate", "stop_policy_empty_rate",
     "first_profitable_prefix_seeds", "first_profitable_prefix_transition_mean",
     "first_profitable_episode_seeds", "first_profitable_episode_transition_mean",
     "repeat_transition_rate", "single_visit_pair_rate",
@@ -209,7 +186,7 @@ SUMMARY_COLUMNS = ("model", "status", "seeds", "score_mean", "score_std", "ci95_
                    "gap_percent_mean", "reached_reference", "cost_unit", "cost_to_reference_mean",
                    "cost_to_reference_std", "cost_to_best_mean", "cost_to_best_std", "cost_spent_mean",
                    "best_observed_mean", "policy_final_mean", "policy_checkpoint_mean",
-                   *TABULAR_COLUMNS,
+                   *POLICY_COLUMNS, *TIMING_COLUMNS,
                    "seconds", "params", "error")
 
 
@@ -231,7 +208,7 @@ def summary_row(entry: dict) -> dict:
     n = len(entry["seeds"]) if entry["status"] == "ok" else None
     reached = summary.get("reached_reference")
     return {"model": entry["model"], "status": entry["status"], "seeds": n,
-            **{name: summary.get(name) for name in TABULAR_COLUMNS},
+            **{name: summary.get(name) for name in POLICY_COLUMNS + TIMING_COLUMNS},
             "best_observed_mean": summary.get("best_observed_mean"),
             "policy_final_mean": summary.get("policy_final_mean"),
             "policy_checkpoint_mean": summary.get("policy_checkpoint_mean"),

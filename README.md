@@ -33,6 +33,22 @@ En estos casos nominales, la estimación del CSV coincide con el valor realizado
 Los [resultados por semilla y las huellas de los datos](docs/cambios-desde-86796b0.md#nominal-10)
 permiten identificar qué se evaluó y reproducir la comparación.
 
+### Tiempo medio de ajuste por semilla (s)
+
+| Modelo | 105 bloques | 495 sin límite | 495 en dos períodos |
+|---|---:|---:|---:|
+| Q-learning | 1,52 | 6,98 | 11,14 |
+| Dyna-Q | 5,70 | 25,37 | 27,10 |
+| Prioritized Sweeping | 1,90 | 19,31 | 20,68 |
+| DQN | 10,70 | 19,83 | 20,18 |
+| Double DQN | 12,83 | 26,10 | 24,35 |
+
+El ajuste incluye las evaluaciones periódicas. El equipo entró en reposo durante parte
+de la ejecución. Los tiempos del cronómetro excluyeron pausas de suspensión y son
+orientativos. El [cierre del pipeline](docs/cambios-desde-86796b0.md#cierre-pipeline)
+detalla la dispersión, los milisegundos por plan y las brechas de entrega y política
+frente al óptimo MILP. La referencia del cliente coincidió con el óptimo de dos períodos.
+
 ### Piloto de incertidumbre R1–R4
 
 La [prueba con perturbaciones sintéticas](docs/cambios-desde-86796b0.md#resultados-r1-r4)
@@ -267,9 +283,9 @@ la actualización de Q, el modo `cursor` ni las redes. En el caso nominal el CSV
 determina la recompensa, por lo que la política cuenta con información económica previa.
 
 Los YAML incluidos usan las diez semillas del cierre nominal. Consulta
-`stop_policy_mean` en `summary.csv` del modo `experiments` para los tabulares.
-En las redes, `policy_final_mean` coincidió con la evaluación adicional con STOP en
-esta ejecución. Para contrastar el piloto fijo de tres semillas, usa `seeds: [0, 1, 2]`
+`stop_policy_mean` en `summary.csv` del modo `experiments` para los cinco modelos.
+En las redes, STOP gana cuando ninguna acción tiene Q positiva. En la ejecución histórica
+las dos modalidades coincidieron en las redes. Para contrastar el piloto fijo de tres semillas, usa `seeds: [0, 1, 2]`
 en una copia de la configuración con sus YAML de modelos.
 
 ### Atributos económicos de DQN y Double DQN
@@ -346,6 +362,32 @@ semillas, VAN medio y desviación estándar, IC 95 %, brecha media, semillas que
 referencia, costo hasta la referencia y hasta el mejor plan (media y desviación, en la
 unidad del modelo, `cost_unit`), presupuesto gastado e hiperparámetros.
 
+### Tiempo de cómputo
+
+Para comparar los modelos con el mismo presupuesto, usa los siguientes campos de
+`report.json → summary`. En `experiments` también están en `summary.csv` y en el resumen
+de cada modelo en `summary.json`. Se miden segundos de tiempo transcurrido con un reloj
+monotónico. La consola muestra el tiempo por plan en milisegundos.
+
+| Campo | Interpretación |
+|---|---|
+| `fit_seconds_mean` | Tiempo medio de `fit` por semilla, incluidas las evaluaciones periódicas. |
+| `fit_seconds_std` | Desviación estándar muestral entre semillas. Queda vacía con una sola semilla. |
+| `fit_seconds_total` | Suma de los tiempos de `fit` de todas las semillas del modelo. |
+| `stop_rollout_seconds_mean` | Tiempo medio por plan completo con STOP en la última evaluación, promediado entre semillas. |
+
+El tiempo por plan incluye simulación y validación, también para planes vacíos. Ya está
+incluido en el tiempo de ajuste. Interprétalo junto con `stop_policy_mean` y
+`stop_policy_empty_rate`, porque detenerse inmediatamente acorta el recorrido.
+Para comparar tiempos usa el mismo equipo, carga similar y los mismos presupuestos.
+
+El campo histórico `seeds[].seconds` de `report.json` mide el ajuste individual.
+`seeds[].diagnostics.stop_policy.seconds_per_rollout` mide los segundos por plan de esa
+semilla. En `summary.csv`, `seconds` sigue midiendo la ejecución completa del modelo,
+incluida la escritura de sus archivos.
+
+### Reporte por modelo
+
 Contenido de `report.json` (uno por modelo):
 
 - Configuración común, modelo y sus hiperparámetros (`model`), versión del código y hash de
@@ -365,15 +407,17 @@ Contenido de `report.json` (uno por modelo):
   `cost_to_reference_by_seed`.
 - `seed-<n>/`: los archivos de cada modelo (por defecto, `plan.csv`). En los cinco modelos:
   - `best_observed.csv`: mejor plan observado durante el entrenamiento (el plan entregado).
-  - `policy_best.csv`: mejor plan construido con la política aprendida.
+  - `policy_best.csv` y `stop_policy_best.csv` contienen el mejor recorrido de la última
+    evaluación ordinaria y con prioridad de STOP, respectivamente.
   - `training.json`: historial de episodios y detalle de cada recorrido de evaluación,
     con el plan completo, su VAN, factibilidad y motivo de término. Un plan vacío tiene
     la lista `plan.extractions` vacía.
   - `q-table.json`: tabla Q para los modelos tabulares.
   - `training.svg` muestra los episodios, el mejor plan desde cero (incluidas las mejoras
     dentro del episodio) y el VAN medio de la política por transiciones.
-  - `checkpoint.json` guarda los parámetros y los pesos de inferencia de la política con
-    mayor VAN medio entre las evaluaciones. En empate se conserva la primera. Para las redes
+  - `checkpoint.json` guarda los pesos con mayor VAN medio ordinario. `checkpoint_stop.json`
+    selecciona los pesos por VAN medio con prioridad de STOP. El campo `stop_on_tie`
+    indica qué regla aplicar en inferencia. En empate se conserva la primera evaluación. Para las redes
     se guardan matrices y sesgos por capa con ReLU oculta y salida lineal. Las listas vacías
     representan Q inicial cero. Para los tabulares se guarda la tabla con su inicialización.
     Este archivo permite recuperar la política y excluye el optimizador y la memoria de replay.
@@ -387,9 +431,12 @@ en escala normalizada. Los tiempos incluyen las evaluaciones, sus pasos quedan f
 
 En `summary.csv`, `score_mean` mide la entrega y `best_observed_mean` el mejor plan observado.
 Por diseño coinciden en los cinco modelos. `policy_final_mean` mide la política final sin piso
-y `policy_checkpoint_mean` la mejor media seleccionada durante el entrenamiento. Esta última
-está sujeta a sesgo de selección. En `report.json`, `delivered.periods` y
-`diagnostics.policy.best_periods` detallan la entrega y el mejor recorrido final. El
+y `policy_checkpoint_mean` promedia los mejores checkpoints ordinarios de las semillas.
+Con prioridad de STOP, los campos equivalentes son `stop_policy_mean` y
+`stop_policy_checkpoint_mean`. Para comparar modelos usa **`stop_policy_mean`**.
+Ambas métricas de checkpoint están sujetas a sesgo de selección. En `report.json`, `delivered.periods` y
+`diagnostics.policy.best_periods` detallan la entrega y el mejor recorrido final ordinario.
+`diagnostics.stop_policy.best_periods` detalla el mejor recorrido final con STOP. El
 mineral se cuenta por valor positivo y el estéril por valor no positivo. `runtime.dependencies`
 identifica las versiones instaladas.
 

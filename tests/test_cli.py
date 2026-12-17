@@ -175,7 +175,10 @@ class CLITests(unittest.TestCase):
             second = run("train", "--config", str(config))
             third = run("train", "--config", str(write_config(directory, "none.yml", solution=None)))
             names = sorted(p.name for p in (first / "seed-9").iterdir())
-            self.assertEqual(names, ["best_observed.csv", "checkpoint.json", "policy_best.csv", "q-table.json", "training.json", "training.svg"])
+            self.assertEqual(names, [
+                "best_observed.csv", "checkpoint.json", "checkpoint_stop.json", "policy_best.csv",
+                "q-table.json", "stop_policy_best.csv", "training.json", "training.svg",
+            ])
             for name in names:
                 self.assertEqual((first / "seed-9" / name).read_bytes(), (second / "seed-9" / name).read_bytes())
                 self.assertEqual((first / "seed-9" / name).read_bytes(), (third / "seed-9" / name).read_bytes())

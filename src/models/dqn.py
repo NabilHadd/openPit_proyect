@@ -55,7 +55,6 @@ from dataclasses import dataclass
 import math
 from pathlib import Path
 import random
-from statistics import mean
 from typing import ClassVar
 import warnings
 
@@ -71,8 +70,7 @@ from src.evaluation.metrics import Extraction, Plan, block_usage, checked_evalua
 from src.models.base import MineEstimator
 from src.models.exploration import SCHEDULES, epsilon_at
 from src.models.register import register
-from src.models.tabular import EpisodeRecord, ObservedPlan, PolicyRollout
-from src.training.monitor import PolicyMonitor
+from src.training.monitor import EpisodeRecord, ObservedPlan, PolicyMonitor, PolicyRollout, compare_policy
 from src.training.potential import SharedWastePotential
 
 BASE_FEATURES = 10
@@ -335,8 +333,8 @@ class DQNEstimator(MineEstimator):
         self.monitor_ = PolicyMonitor(instance, self.action_space, self.transitions)
         best = self._start_trace(instance, self._counters(0, env))
 
-        def rollout(evaluation_env, index):
-            return self._policy_rollout(evaluation_env, instance, index)
+        def rollout(evaluation_env, index, *, stop_on_tie):
+            return self._policy_rollout(evaluation_env, instance, index, stop_on_tie=stop_on_tie)
 
         history, transitions = [], 0
         while transitions < self.transitions:
@@ -374,7 +372,7 @@ class DQNEstimator(MineEstimator):
                     self._target = copy.deepcopy(self.network_)
                     self.target_syncs_.append(transitions)
                 if transitions in self.monitor_.points:
-                    self.policy_ = self.monitor_.evaluate(self, transitions, rollout)
+                    self.policy_, self.stop_policy_ = self.monitor_.evaluate(self, transitions, rollout)
                 state, actions, rows = step.state, next_actions, next_rows
                 if step.terminal:
                     end = step.reason
@@ -404,7 +402,6 @@ class DQNEstimator(MineEstimator):
 
     def diagnostics(self) -> dict:
         check_is_fitted(self, "best_observed_")
-        values = [r.evaluation.npv for r in self.policy_]
         best = self.best_observed_
         loss = getattr(self.network_, "loss_", None)
         return {
@@ -413,12 +410,9 @@ class DQNEstimator(MineEstimator):
                          "target_syncs": self.target_syncs_,
                          "network_updates": self.n_updates_,
                          "last_loss": None if loss is None or not math.isfinite(loss) else float(loss)},
-            "best_checkpoint": self.monitor_.best,
+            **self.monitor_.diagnostics(self),
             "best_observed": {"npv": best.evaluation.npv, "episode": best.episode, "step": best.step,
                               "blocks": len(best.plan.extractions)},
-            "policy": {"rollouts": len(values), "npv_mean": mean(values), "npv_min": min(values),
-                       "npv_max": max(values),
-                       "episode_cap_rollouts": sum(r.end == "episode_cap" for r in self.policy_)},
         }
 
     def save_artifacts(self, folder: Path) -> None:
@@ -427,9 +421,7 @@ class DQNEstimator(MineEstimator):
 
     def compare_reference(self, reference_npv: float) -> dict[str, int]:
         check_is_fitted(self, "best_observed_")
-        matches = sum(same_value(r.evaluation.npv, reference_npv) for r in self.policy_)
-        return {"policy_matches": matches, "policy_rollouts": len(self.policy_),
-                "policy_always_matches": int(matches == len(self.policy_))}
+        return compare_policy(self.policy_, reference_npv)
 
     # --- network --------------------------------------------------------------------------
 
@@ -491,7 +483,8 @@ class DQNEstimator(MineEstimator):
     def _counters(self, transitions: int, env: MineEnv) -> dict[str, int]:
         return {"transitions": transitions, "simulator_calls": env.calls, "updates": self.n_updates_}
 
-    def _policy_rollout(self, env: MineEnv, instance: MineInstance, rollout: int) -> PolicyRollout:
+    def _policy_rollout(self, env: MineEnv, instance: MineInstance, rollout: int,
+                        *, stop_on_tie=False) -> PolicyRollout:
         rng = random.Random(f"{self.random_state}:policy:{rollout}")  # never touches the training RNG
         state, extractions, steps, ties, end = env.initial_state(), [], 0, 0, "episode_cap"
         while steps < instance.environment.max_steps:
@@ -499,7 +492,8 @@ class DQNEstimator(MineEstimator):
             values = self.q_values(rows)
             best = max(0.0, float(values.max())) if len(values) else 0.0
             ties += sum(1 for v in values if v == best) + (best == 0.0) > 1
-            choice = self._greedy(rows, rng) if actions else None
+            choose_stop = stop_on_tie and best == 0.0
+            choice = self._greedy(rows, rng) if actions and not choose_stop else None
             step = env.view_step(state, STOP if choice is None else actions[choice])
             steps += 1
             extractions.extend(Extraction(i, step.state.period) for i in step.extracted)
