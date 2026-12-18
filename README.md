@@ -172,8 +172,8 @@ solución del cliente.
 | Double DQN | 634.610 | 10,04 % | −5.089.675 | 24,4 s |
 
 En el caso de 105 bloques y en el de 495 bloques sin restricciones, los cinco modelos entregan
-el óptimo en todas las semillas. Los resultados por semilla y la evolución de los experimentos
-están en [docs/cambios-desde-86796b0.md](docs/cambios-desde-86796b0.md#nominal-10).
+el óptimo en todas las semillas. Los resultados por semilla quedan en el `report.json` de cada
+modelo al ejecutar `experiments` (ver [cómo leer los resultados](docs/referencia.md#cómo-leer-los-resultados)).
 
 ## Estructura del repositorio
 
@@ -211,7 +211,5 @@ y reproducibilidad por semilla. El ejemplo completo está en la
 
 ## Documentación adicional
 
-- [docs/referencia.md](docs/referencia.md): todos los parámetros, el desempate económico, los
-  atributos de las redes, los campos de cada reporte y la estructura detallada del código.
-- [docs/cambios-desde-86796b0.md](docs/cambios-desde-86796b0.md): cambios recientes,
-  experimentos y resultados por semilla.
+La [referencia técnica](docs/referencia.md) detalla todos los parámetros, el desempate
+económico, los atributos de las redes, los campos de cada reporte y la estructura del código.
