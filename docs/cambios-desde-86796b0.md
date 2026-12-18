@@ -10,7 +10,7 @@ La [validación nominal final con diez semillas](#nominal-10) incorpora el desem
 
 El [piloto R1–R4 de tres semillas](#r1-r4) conserva la comparación entre entrenamiento fijo y variable. La incertidumbre sintética se estudió por separado. Con perturbaciones del 20 %, todos los tabulares se abstuvieron ante capacidades fuera del rango entrenado.
 
-La [sección 11](#cierre) recoge la ronda de optimización sobre `d8dd8c0`. El cambio incorporado permite mejorar el calendario de un plan ya encontrado. En 495 bloques y dos períodos mejoró los 20 planes neuronales sin cambiar la selección de bloques. La política que decide en cada paso se mide aparte.
+La [sección 11](#cierre) recoge la ronda de optimización sobre `d8dd8c0`. Sus experimentos se ejecutaron en una copia temporal. La optimización temporal de planes (O1) que se había incorporado en esa ronda se retiró del repositorio, porque mejora el plan sin pasar por el aprendizaje de los modelos y queda fuera del alcance del proyecto.
 
 La [sección 10](#f1-f4) documenta las cuatro prioridades implementadas en los tabulares. En el piloto de 495 bloques, STOP prioritario evitó pérdidas porque los tres modelos se abstuvieron de extraer en todos los recorridos.
 
@@ -48,7 +48,7 @@ Cada identificador enlaza con su fundamento y la evidencia disponible. **Ejecuta
 | [P2.4](#p2-4) | Estéril y mineral desbloqueado | Distinguir los costos que abren acceso al mineral. | Implementado |
 | [P2.5](#p2-5) | Capacidad y costo de oportunidad | Representar el valor que puede perderse al diferir una extracción. | Implementado |
 | [P3.1](#p3-1) | Certificación mediante MILP | Determinar si el plan del cliente alcanza el óptimo. | Certificado |
-| [O1](#o1) | Optimización temporal | Reasignar períodos dentro de un plan factible ya generado. | Implementado como opción |
+| O1 | Optimización temporal | Reasignar períodos dentro de un plan factible ya generado. | Retirado por estar fuera del alcance |
 | [O2](#o2) | Retornos de varios pasos | Medir si incorporar recompensas posteriores mejora la política neuronal. | Experimento puntual |
 | [O3](#o3) | Planificación con experiencias de Dyna-Q | Evaluar cuánto se puede recuperar de las transiciones observadas. | Experimento puntual |
 | [R3](#r3-permanente) | Desempate económico en los tres tabulares | Priorizar el mayor valor neto pendiente entre extracciones con la misma Q máxima. | Implementado por defecto en modo cono |
@@ -712,7 +712,7 @@ En 105 bloques los tres registraron el primer prefijo positivo en la transición
 
 ### Qué se comparó
 
-La **entrega** es el mejor plan que el entrenamiento guardó, con el plan vacío como mínimo. La **política con STOP** ejecuta el modelo final sin explorar. Se detiene cuando ninguna alternativa tiene Q positiva. Una inversión inicial puede tener recompensa negativa y Q positiva. Si la estimación falla, la política puede perder dinero. La **entrega optimizada** es una tercera métrica, calculada fuera del agente.
+La **entrega** es el mejor plan que el entrenamiento guardó, con el plan vacío como mínimo. La **política con STOP** ejecuta el modelo final sin explorar. Se detiene cuando ninguna alternativa tiene Q positiva. Una inversión inicial puede tener recompensa negativa y Q positiva. Si la estimación falla, la política puede perder dinero.
 
 La referencia reúne 150 entrenamientos de F1–F4. Aunque los metadatos originales indicaban un árbol con cambios sobre `c1dfc1a`, se reconstruyó la huella SHA-256 de los archivos de código y configuración de `d8dd8c0` y coincide con la registrada (`db266707aadc8992f004ba4a0c7cf59925def8383a9508226d893239b1d0ec09`). Se reutilizaron esas corridas sin volver a seleccionar semillas ni puntos de control.
 
@@ -732,28 +732,6 @@ Cada celda indica **VAN de entrega / VAN de política con STOP**. El cero de los
 | Prioritized Sweeping | 336.000 / 336.000 | 0 / 0 | 0 / 0 |
 | DQN | 336.000 / 336.000 | 835.842 / −5.737.045 | 623.373 / −5.773.557 |
 | Double DQN | 336.000 / 332.000 | 835.842 / −3.704.604 | 634.610 / −5.089.675 |
-
-<a id="o1"></a>
-### O1 · Optimizar las fechas de un plan cerrado
-
-Las dos redes eligieron los mismos 132 bloques en las veinte entregas de dos períodos. Quedaba margen para adelantar ingresos y postergar costos. Por ejemplo, intercambiar un grupo de valor 100.000 del segundo período por uno de valor 20.000 del primero agrega 80.000 × (1 − 1/1,08) ≈ 5.926 de VAN si el intercambio es factible.
-
-La búsqueda parte de un CSV factible. Para adelantar un bloque incluye los predecesores todavía pendientes. Para postergarlo incluye los descendientes que dependen de él en el primer período. Compara movimientos individuales de esos grupos e intercambios compatibles, respetando la capacidad en bloques o toneladas. Conserva el orden relativo original dentro de cada período, verifica el candidato y acepta únicamente mejoras estrictas fuera de la tolerancia numérica. Termina cuando se agotan esas mejoras locales. El resultado puede depender del calendario inicial.
-
-| 495 en dos períodos | Entrega original | Tras O1 | Aumento medio | Brecha media frente a MILP | Mejoras |
-|---|---:|---:|---:|---:|---:|
-| DQN | 623.373 | 663.801 | +40.428 (+6,49 %) | 11,63 % → 5,90 % | 10/10 |
-| Double DQN | 634.610 | 660.387 | +25.777 (+4,06 %) | 10,04 % → 6,39 % | 10/10 |
-
-Se exportaron y releyeron los 150 resultados. Todos conservaron exactamente los bloques, fueron factibles y mantuvieron o aumentaron el VAN. Una segunda ejecución dejó intactos los 150 calendarios. Los 100 planes de un período y los 30 vacíos de dos períodos permanecieron iguales. En los 20 planes modificados la búsqueda tardó en promedio unos 2 ms por plan, sin contar archivos. El mejor resultado individual fue 690.461.
-
-```bash
-python main.py optimize-plan --config configs/config.yml --plan RUTA_DEL_PLAN.csv
-```
-
-Usar la misma configuración que generó el plan. El comando exige un archivo explícito e ignora la solución del YAML. En `artifacts/optimize-plan/` guarda una copia ordenada de entrada, el nuevo calendario y un informe con VAN, ganancia, iteraciones, tiempo y desglose por período. Rechaza horizontes superiores a dos períodos.
-
-**Conclusión O1.** Se incorpora como opción independiente para planificar antes de operar. Supone que se conocen los valores de los bloques seleccionados y que todavía se pueden cambiar sus fechas. La mejora se atribuye al calendario. El VAN de la política se mantiene intacto y el óptimo global sigue sin alcanzarse.
 
 <a id="o2"></a>
 ### O2 · Retornos de tres y cinco pasos en las redes
@@ -775,7 +753,7 @@ Se completaron 120 entrenamientos nuevos. Cada celda de escenario muestra **entr
 
 En 105 bloques los 800 recorridos nuevos fueron rentables. En 495 sin límite hubo 780 vacíos y 20 rentables, todos estos últimos de la semilla 9 de Double DQN a tres pasos. En dos períodos, con un paso hubo 115 recorridos positivos y 285 negativos entre ambas redes. Con tres y cinco pasos los **800 recorridos quedaron vacíos**. El cero se debe a la abstención. El entrenamiento todavía podía encontrar planes gracias a la exploración.
 
-**Conclusión O2.** Double DQN a tres pasos consiguió la mejor entrega media de esta prueba y mejoró en las diez semillas del caso central. La política final nunca extrajo en ese caso. Se mantiene un paso en el proyecto porque el objetivo principal era ejecutar una política rentable. O1 y O2 se midieron de forma independiente y sus ganancias no se pueden sumar.
+**Conclusión O2.** Double DQN a tres pasos consiguió la mejor entrega media de esta prueba y mejoró en las diez semillas del caso central. La política final nunca extrajo en ese caso. Se mantiene un paso en el proyecto porque el objetivo principal era ejecutar una política rentable.
 
 <a id="o3"></a>
 ### O3 · Planificar con lo que Dyna-Q ya experimentó
@@ -796,9 +774,9 @@ Los tiempos incluyen la comparación con la referencia, la planificación y la v
 
 ### Decisión de cierre y límites
 
-Se incorpora únicamente O1 como comando explícito. El entrenamiento, las recompensas, los atributos de las redes y la regla de entrega se conservan. O2 y O3 se ejecutaron en una copia temporal. Las 150 salidas nuevas se verificaron desde sus CSV, usando el plan entregado para O2 y el plan reconstruido para O3.
+No se incorporó ningún cambio de esta ronda. El entrenamiento, las recompensas, los atributos de las redes y la regla de entrega se conservan. O2 y O3 se ejecutaron en una copia temporal. Las 150 salidas nuevas se verificaron desde sus CSV, usando el plan entregado para O2 y el plan reconstruido para O3.
 
-El riesgo del experimento descartado era atribuir al agente el valor aportado por información privilegiada. O1 usa valores conocidos para preparar un calendario antes de extraer. O2 conserva los atributos económicos de las redes de referencia, que las tablas no reciben. O3 reutiliza únicamente experiencia propia. Ninguna prueba demuestra adaptación a información nueva, transferencia a otra mina ni preparación para operar una máquina en vivo.
+El riesgo del experimento descartado era atribuir al agente el valor aportado por información privilegiada. O2 conserva los atributos económicos de las redes de referencia, que las tablas no reciben. O3 reutiliza únicamente experiencia propia. Ninguna prueba demuestra adaptación a información nueva, transferencia a otra mina ni preparación para operar una máquina en vivo.
 
 La suite completa pasó las 155 pruebas, incluidas siete nuevas. En macOS se usó `TMPDIR=/private/tmp` porque dos pruebas existentes comparan rutas literales y el sistema resuelve `/var` como `/private/var`.
 
@@ -809,7 +787,7 @@ TMPDIR=/private/tmp python -m unittest discover -s tests -v
 <a id="r1-r4"></a>
 ## 12. R1–R4 · Piloto de incertidumbre con tres semillas
 
-**Pregunta.** Si el agente dispone de un modelo económico estimado, ¿entrenarlo en escenarios variables mejora el VAN de las decisiones que toma cuando cambia la operación? La unidad de evaluación es la política final con STOP. No se eligieron retrospectivamente prefijos, planes de entrenamiento ni puntos de control. Se excluyeron O1 y MILP de las decisiones.
+**Pregunta.** Si el agente dispone de un modelo económico estimado, ¿entrenarlo en escenarios variables mejora el VAN de las decisiones que toma cuando cambia la operación? La unidad de evaluación es la política final con STOP. No se eligieron retrospectivamente prefijos, planes de entrenamiento ni puntos de control. Se excluyó MILP de las decisiones.
 
 Se usaron los mismos tres problemas de la sección 11. Se compararon dos entrenamientos por modelo, instancia y semilla (0, 1 y 2), con 20.000 transiciones cada uno. Las 90 corridas válidas suman 1.800.000 transiciones. Se reutilizaron el entorno de conos y las actualizaciones de los cinco algoritmos en un programa experimental separado. El piloto original mantuvo los YAML intactos. La integración posterior de R3 se describe más abajo.
 
@@ -914,7 +892,7 @@ El objetivo es medir el rendimiento después de integrar el desempate económico
 ### Protocolo y lectura
 
 - Se entrenaron desde cero los cinco modelos en tres escenarios con las semillas 0–9. Cada uno de los 150 entrenamientos recibió 20.000 transiciones, para un total de 3.000.000. Todos usaron acciones de cono, ε constante de 0,30 y γ de 1. Los tabulares usaron `cone_tie_break: economic`, las redes diez atributos y 1.000 pasos de calentamiento.
-- Se usaron los estimadores y `fit_seeds` del repositorio, en procesos independientes por combinación. La solución del cliente quedó fuera de las entradas. Se verificaron las precedencias, la capacidad y el VAN de los planes entregados y de los recorridos finales. La optimización temporal O1 quedó fuera de todas las cifras.
+- Se usaron los estimadores y `fit_seeds` del repositorio, en procesos independientes por combinación. La solución del cliente quedó fuera de las entradas. Se verificaron las precedencias, la capacidad y el VAN de los planes entregados y de los recorridos finales.
 - **Entrega** es la media del mejor plan conservado por semilla, incluido el plan vacío. Se lee en `score_mean`. **Política** es la media de los recorridos finales sin explorar, con el desempate normal, registrada en `policy_final_mean`. **Política STOP** da preferencia a detenerse cuando ninguna acción tiene Q positiva. Una Q positiva equivocada puede llevar a pérdidas.
 - En cada evaluación se promediaron 20 recorridos por semilla y después las diez medias. La desviación estándar muestral mide variación entre esas diez medias de política STOP. Los 200 recorridos de una fila comparten diez modelos entrenados. Los planes vacíos se cuentan explícitamente.
 - En tabulares se utilizó `stop_policy_mean`. En las redes se repitió la evaluación de los mismos pesos con prioridad de STOP ante Q máxima igual a cero. En esa versión, el comando habitual solo informaba `policy_final_mean` para estas redes. En los 1.200 recorridos de las redes con prioridad de STOP se obtuvieron los mismos planes y VAN que en sus pares ordinarios.
@@ -1052,7 +1030,7 @@ El 17 de diciembre de 2026 se repitió la comparación de la [sección 13](#nomi
 
 ### Cómo leer las tablas
 
-- **Entrega** es el VAN medio del mejor plan observado por semilla (`score_mean`). **STOP** es el VAN medio de la política al terminar el entrenamiento (`stop_policy_mean`), incluidos los planes vacíos y las pérdidas. Se excluyen la selección del mejor checkpoint, O1 y R5.
+- **Entrega** es el VAN medio del mejor plan observado por semilla (`score_mean`). **STOP** es el VAN medio de la política al terminar el entrenamiento (`stop_policy_mean`), incluidos los planes vacíos y las pérdidas. Se excluyen la selección del mejor checkpoint y R5.
 - **Brecha** se calcula por separado para cada VAN mediante `100 × (óptimo − VAN) / |óptimo|`. Una pérdida produce una brecha mayor al 100 % en estos casos. Se usaron valores sin redondear y la función `gap_percent` del proyecto. El campo `gap_percent_mean` del pipeline compara la entrega con la referencia suministrada. En los dos casos sin referencia se calculó la brecha de la tabla a partir del certificado MILP.
 - **Ajuste** indica media ± desviación estándar muestral de los segundos de `fit` entre diez semillas, con las evaluaciones periódicas incluidas. **ms/plan** mide la simulación y validación de un recorrido completo de la política STOP final. Es parte del ajuste. **Total** incluye los diez ajustes, la entrega y los archivos del modelo, medidos por `seconds` en `summary.csv`.
 

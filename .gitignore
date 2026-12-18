@@ -30,4 +30,3 @@ artifacts/experiments/*
 artifacts/evaluate-plan/*
 !artifacts/**/.gitkeep
 artifacts/milp/*
-artifacts/optimize-plan/*
