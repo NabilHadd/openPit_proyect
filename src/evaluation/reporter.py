@@ -18,17 +18,20 @@ from src.evaluation.metrics import Plan
 
 def policy_metrics(diagnostics: list[dict]) -> dict:
     """Aggregate evaluation modes separately from the plan delivered by predict()."""
-    if not all("best_checkpoint" in d for d in diagnostics):
+    if not diagnostics or not all("best_observed" in d and "policy" in d for d in diagnostics):
         return {}
     result = {
         "best_observed_mean": mean(d["best_observed"]["npv"] for d in diagnostics),
         "policy_final_mean": mean(d["policy"]["npv_mean"] for d in diagnostics),
-        "policy_checkpoint_mean": mean(d["best_checkpoint"]["npv_mean"] for d in diagnostics),
+        "policy_empty_rate": mean(d["policy"]["empty_rate"] for d in diagnostics),
     }
+    if all("best_checkpoint" in d for d in diagnostics):
+        result["policy_checkpoint_mean"] = mean(d["best_checkpoint"]["npv_mean"] for d in diagnostics)
+    if all("seconds_per_rollout" in d["policy"] for d in diagnostics):
+        result["policy_rollout_seconds_mean"] = mean(d["policy"]["seconds_per_rollout"] for d in diagnostics)
     if all("stop_policy" in d for d in diagnostics):
         result["stop_policy_mean"] = mean(d["stop_policy"]["npv_mean"] for d in diagnostics)
-        for name in ("policy", "stop_policy"):
-            result[f"{name}_empty_rate"] = mean(d[name]["empty_rate"] for d in diagnostics)
+        result["stop_policy_empty_rate"] = mean(d["stop_policy"]["empty_rate"] for d in diagnostics)
     if all("seconds_per_rollout" in d.get("stop_policy", {}) for d in diagnostics):
         result["stop_rollout_seconds_mean"] = mean(d["stop_policy"]["seconds_per_rollout"] for d in diagnostics)
     if all("best_stop_checkpoint" in d for d in diagnostics):

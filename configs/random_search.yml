@@ -1,0 +1,5 @@
+# Búsqueda de planes al azar, independiente de tuning.
+params:
+  action_space: cone
+  transitions: 20000
+  policy_rollouts: 20

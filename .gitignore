@@ -24,6 +24,7 @@ data/processed/*
 !data/processed/*.example.csv
 
 # Artefactos generados (se conserva la estructura con .gitkeep)
+/artifacts.zip
 artifacts/reports/*
 artifacts/train/*
 artifacts/experiments/*

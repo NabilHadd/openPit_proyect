@@ -3,8 +3,9 @@
 Pipeline en Python para generar y comparar planes de extracción de una mina a cielo abierto
 con aprendizaje por refuerzo. Cada modelo decide qué bloques extraer y en qué período para
 maximizar el VAN del plan, respetando las precedencias del talud y la capacidad por período.
-Se comparan cinco modelos sobre el mismo entorno:
+Se comparan cinco modelos de aprendizaje por refuerzo y dos estrategias sin aprendizaje en el mismo entorno.
 
+- Random Search y Greedy, que permiten comparar la búsqueda al azar y el beneficio inmediato.
 - Q-learning tabular, la línea base, adaptada de Quelopana y Navarra (2021).
 - Dyna-Q y Prioritized Sweeping, que reutilizan la experiencia con actualizaciones simuladas.
 - DQN y Double DQN, que estiman Q con una red neuronal.
@@ -87,7 +88,7 @@ Cada ejecución usa dos niveles de YAML.
 
 - `configs/config.yml` define la tarea y es común a todos los modelos: datos, problema,
   entorno, semillas y modelos a correr.
-- `configs/<modelo>.yml` define cómo aprende cada modelo. Cada hiperparámetro está comentado
+- `configs/<modelo>.yml` define los parámetros de cada método. Cada hiperparámetro está comentado
   en el mismo archivo.
 
 Una clave desconocida en cualquiera de los dos detiene la ejecución antes de entrenar.
@@ -107,26 +108,30 @@ Estas son las opciones de los modelos que más cambian el resultado.
 
 | Clave | Modelos | Valores |
 |---|---|---|
-| `action_space` | Todos | `cone`, elegir cualquier cono (usado en la comparación), o `cursor`, recorrido de seis direcciones del artículo original. |
+| `action_space` | Modelos de RL | `cone`, elegir cualquier cono (usado en la comparación), o `cursor`, recorrido de seis direcciones del artículo original. |
 | `cone_tie_break` | Tabulares | `economic`, entre acciones empatadas prueba el cono de mayor valor, o `random`. |
 | `initial_q` | Tabulares | `zero` o `shared_waste` (potencial de estéril repartido). |
 | `feature_set` | Redes | `base` (10 atributos) o `economic` (17 atributos). |
 
-La carpeta `configs/cone/` repite la configuración principal, pero las redes usan los 17
-atributos.
+Random Search y Greedy requieren `cone`. La carpeta `configs/cone/` conserva la comparación
+de los cinco modelos de RL con 17 atributos para las redes.
 
 ## Modelos
 
 | Clave | Modelo |
 |---|---|
+| `random_search` | Sortea acciones legales, incluidos avance y STOP, y conserva el mejor prefijo o el plan vacío. |
+| `greedy` | Elige el cono pendiente de mayor valor neto positivo. Puede avanzar para recuperar capacidad o detenerse. |
 | `q_learning` | Q-learning tabular, línea base. Una actualización por paso real. |
 | `dyna_q` | Q-learning más un modelo de las transiciones vividas, con `planning_steps` actualizaciones simuladas por paso. |
 | `prioritized_sweeping` | Como Dyna-Q, pero actualiza primero los pares con mayor error, mediante una cola de prioridad. |
 | `dqn` | Red neuronal pequeña que estima Q a partir de atributos de cada cono, con memoria de repetición y red objetivo. |
 | `double_dqn` | Variante de DQN en que la red en línea elige la acción siguiente y la red objetivo la valora. |
 
-En la configuración incluida, los cinco modelos usan acciones de cono, 20.000 transiciones de
-entrenamiento por semilla y 20 recorridos de su política para evaluarla.
+Los siete métodos usan acciones de cono. Los cinco modelos de RL y Random Search usan
+20.000 transiciones por semilla y 20 recorridos por regla de evaluación. Greedy es
+determinista y en `experiments` solo usa la primera semilla. Para ejecutar solo las
+estrategias simples, configura `experiments: [random_search, greedy]` en el YAML común.
 
 ## Resultados de una ejecución
 
@@ -140,18 +145,19 @@ artifacts/experiments/<fecha>_experiments/
 └── <modelo>/
     ├── <modelo>.yml    # copia del YAML del modelo
     ├── report.json     # resultados, versión del código y huella de los datos
-    └── seed-<n>/       # plan entregado, planes de la política y curva de aprendizaje
+    └── seed-<n>/       # planes, traza y curva de aprendizaje cuando corresponde
 ```
 
 Estas son las columnas más útiles de `summary.csv`.
 
 | Columna | Significado |
 |---|---|
-| `score_mean`, `ci95_low`, `ci95_high` | VAN medio del plan entregado (el mejor plan visto durante el entrenamiento) y su IC 95 %. |
+| `score_mean`, `ci95_low`, `ci95_high` | VAN medio del plan entregado (mejor plan observado) y su IC 95 %. |
 | `gap_percent_mean` | Brecha media respecto de la solución de referencia. |
+| `policy_final_mean` | VAN de la ejecución directa de las estrategias simples o de la política ordinaria de RL. |
 | `stop_policy_mean` | VAN medio de la política aprendida, evaluada con prioridad de STOP. |
 | `stop_policy_empty_rate` | Fracción de recorridos de la política que terminan con el plan vacío. |
-| `fit_seconds_mean` | Segundos de entrenamiento por semilla. |
+| `fit_seconds_mean` | Segundos de búsqueda o entrenamiento por semilla, incluidas las evaluaciones. |
 
 Los modos `milp`, `train` y `evaluate-plan` crean carpetas equivalentes en `artifacts/milp/`,
 `artifacts/train/` y `artifacts/evaluate-plan/`. Si un modelo falla, su error queda en
@@ -160,18 +166,24 @@ Los modos `milp`, `train` y `evaluate-plan` crean carpetas equivalentes en `arti
 ## Resultados del proyecto
 
 Caso de 495 bloques con dos períodos, capacidad de 108 bloques y descuento del 8 %, con 10
-semillas por modelo. El óptimo certificado por el MILP es 705.436,52 y coincide con la
+semillas por método salvo Greedy, que usa una. El óptimo certificado por el MILP es 705.436,52 y coincide con la
 solución del cliente.
 
-| Modelo | Plan entregado | Brecha | Política con STOP | Entrenamiento por semilla |
+| Método | Plan entregado | Brecha de entrega | VAN directo | Ajuste por semilla |
 |---|---:|---:|---:|---:|
+| Random Search | 0 | 100 % | −13.240.785 | 4,394 s |
+| Greedy | 0 | 100 % | 0 | 0,006 s |
 | Q-learning | 666.497 | 5,52 % | 46.782 | 11,1 s |
 | Dyna-Q | 666.319 | 5,55 % | 661.408 | 27,1 s |
 | Prioritized Sweeping | 664.303 | 5,83 % | 664.303 | 20,7 s |
 | DQN | 623.373 | 11,63 % | −5.773.557 | 20,2 s |
 | Double DQN | 634.610 | 10,04 % | −5.089.675 | 24,4 s |
 
-En el caso de 105 bloques y en el de 495 bloques sin restricciones, los cinco modelos entregan
+El VAN directo usa la política con prioridad de STOP en RL y la regla sin selección
+posterior en las estrategias simples. La [comparación de los siete métodos](docs/comparacion-estrategias.md)
+incluye los tres escenarios, las brechas y los tiempos de cómputo.
+
+En 105 bloques y 495 sin límite de capacidad, los cinco modelos de RL entregan
 el óptimo en todas las semillas. Los resultados por semilla quedan en el `report.json` de cada
 modelo al ejecutar `experiments` (ver [cómo leer los resultados](docs/referencia.md#cómo-leer-los-resultados)).
 
@@ -186,7 +198,7 @@ modelo al ejecutar `experiments` (ver [cómo leer los resultados](docs/referenci
 ├── src/
 │   ├── data/         # Lectura de bloques y planes, precedencias e instancia del problema
 │   ├── envs/         # Entorno de la mina, con acciones de cursor o de conos
-│   ├── models/       # Los cinco modelos, su base común y el registro de modelos
+│   ├── models/       # Los siete métodos, su base común y el registro de modelos
 │   ├── training/     # Recompensa y potencial de estéril repartido
 │   ├── evaluation/   # Verificador de planes, MILP, reportes y gráficos
 │   └── runner.py     # Entrenamiento por semilla, común a todos los modelos

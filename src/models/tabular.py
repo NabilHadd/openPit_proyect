@@ -320,7 +320,7 @@ class TabularQ(MineEstimator):
 
         env = self._training_env
         values = {
-            action: sum(env.blocks[i].value for i in env.new_blocks(state, action))
+            action: env.pending_value(state, action)
             for action in best if isinstance(action, int)
         }
         highest = max(values.values())

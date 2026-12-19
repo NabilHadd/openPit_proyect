@@ -23,13 +23,15 @@ Cada modelo tiene una clave, que es también el nombre de su archivo de código 
 
 | Clave | Archivo | Qué hace |
 |---|---|---|
+| `random_search` | `src/models/random_search.py` | Búsqueda uniforme entre acciones legales con conservación del mejor prefijo. Es independiente del ajuste de hiperparámetros. |
+| `greedy` | `src/models/greedy.py` | Selecciona la extracción de mayor ganancia inmediata positiva. Desempata en el orden del entorno. |
 | `q_learning` | `src/models/q_learning.py` | Q-learning tabular, la línea base. Hace una actualización de Q por cada paso real. |
 | `dyna_q` | `src/models/dyna_q.py` | Q-learning con un modelo de las transiciones ya vividas. Tras cada paso real hace `planning_steps` actualizaciones simuladas con pares sorteados al azar. |
 | `prioritized_sweeping` | `src/models/prioritized_sweeping.py` | Como Dyna-Q, pero actualiza primero los pares con mayor error TD (sobre `theta`) y propaga el cambio hacia los estados anteriores. |
 | `dqn` | `src/models/dqn.py` | Reemplaza la tabla por una red neuronal pequeña que recibe atributos del cono de cada acción, así que puede generalizar entre bloques. Usa memoria de repetición y red objetivo. |
 | `double_dqn` | `src/models/double_dqn.py` | Como DQN, pero la red online elige la acción siguiente y la red objetivo la valora. |
 
-El presupuesto de entrenamiento se mide en transiciones reales en los cinco modelos. Los
+El presupuesto de entrenamiento se mide en transiciones reales en los cinco modelos de RL. Los
 contadores de cada uno se describen en [Presupuesto y contadores](#presupuesto-y-contadores).
 
 ## Configuración
@@ -73,15 +75,16 @@ Los hiperparámetros de cada modelo, con su justificación, están comentados en
 
 ### Configuración de la comparación
 
-La comparación entre modelos usa acciones de cono, horizonte externo, 20.000 transiciones por
+La comparación entre modelos de RL usa acciones de cono, horizonte externo, 20.000 transiciones por
 semilla y ε constante de 0,3. Para medir el efecto de una variante, copia la carpeta de
 configuración y cambia un solo parámetro, por ejemplo `initial_q: shared_waste` en los
 tabulares o `epsilon_schedule: linear` en todos. Mantén iguales las semillas, los datos, el
 presupuesto y el resto de los parámetros.
 
+- Para comparar las [estrategias sin aprendizaje](comparacion-estrategias.md), usa `experiments: [random_search, greedy]`. Random Search consume 20.000 transiciones por semilla. Greedy ejecuta una trayectoria determinista con la primera semilla.
 - Para comparar solo las redes, usa `experiments: [dqn, double_dqn]`.
 - Para repetir el piloto de tres semillas, usa `seeds: [0, 1, 2]` en una copia de la configuración.
-- La carpeta `configs/cone/` repite la configuración principal, pero con las redes en `feature_set: economic` (17 atributos). Se ejecuta con `python main.py experiments --config configs/cone/config.yml`.
+- La carpeta `configs/cone/` incluye solo los cinco modelos de RL, con las redes en `feature_set: economic` (17 atributos). Se ejecuta con `python main.py experiments --config configs/cone/config.yml`.
 
 ### Detalle de Double DQN
 
@@ -99,7 +102,7 @@ El parámetro `action_space` del YAML de cada modelo define cómo recorre la min
 | Valor | Cómo se mueve el agente |
 |---|---|
 | `cursor` | Camina con un cursor de seis direcciones desde un bloque inicial, como en Quelopana y Navarra (2021). Cada paso extrae el cono pendiente del bloque al que llega. En el primer paso puede detenerse sin extraer nada. Es el valor por defecto de los constructores tabulares. |
-| `cone` | Elige libremente qué extraer. Cada acción extrae el cono completo de cualquier bloque cuyo cono pendiente quepa en la capacidad, sin cursor ni bloque inicial. Es el valor de los cinco YAML de la comparación. |
+| `cone` | Elige libremente qué extraer. Cada acción extrae el cono completo de cualquier bloque cuyo cono pendiente quepa en la capacidad, sin cursor ni bloque inicial. Es el valor de los siete YAML de la comparación principal y la única opción para Random Search y Greedy. |
 
 Con `cone`, los tabulares exploran con las mismas acciones que DQN, y eso permite
 compararlos. Las transiciones solo son comparables entre modelos con el mismo `action_space`,
@@ -246,6 +249,11 @@ Cada ejecución crea una carpeta con la fecha y hora local. Si el nombre ya exis
 
 ### Archivos de cada semilla (`seed-<n>/`)
 
+Random Search y Greedy guardan `best_observed.csv`, `policy_best.csv` y `training.json`
+con los contadores de búsqueda, la traza y los recorridos directos. Sus campos de
+checkpoints y de evaluación adicional con STOP quedan vacíos. La tabla completa
+corresponde a los cinco modelos de RL.
+
 | Archivo | Contenido |
 |---|---|
 | `best_observed.csv` | El mejor plan visto durante el entrenamiento, que es el plan entregado |
@@ -308,7 +316,7 @@ entre semillas.
 
 | Campo | Qué mide |
 |---|---|
-| `stop_policy_mean` | VAN medio de la política final con prioridad de STOP. **Es la métrica para comparar políticas entre modelos.** |
+| `stop_policy_mean` | VAN medio de la política final con prioridad de STOP. Para las estrategias sin aprendizaje se compara con `policy_final_mean`. |
 | `policy_final_mean` | VAN medio de la política final sin prioridad de STOP. Se promedia tal cual, aunque sea negativo: a diferencia del plan entregado, que nunca baja de cero porque el plan vacío siempre está disponible, la política sí puede perder dinero. |
 | `policy_empty_rate`, `stop_policy_empty_rate` | Fracción de recorridos que terminaron en el plan vacío, sin y con prioridad de STOP |
 | `policy_checkpoint_mean`, `stop_policy_checkpoint_mean` | Promedio, entre semillas, de la mejor de las cinco evaluaciones del monitor, sin y con prioridad de STOP. Salen optimistas por sesgo de selección, porque eligen la mejor evaluación con los mismos datos con que la miden. No sirven para comparar modelos. |
@@ -342,7 +350,7 @@ es el presupuesto.
 
 | Contador | Qué cuenta | Modelos |
 |---|---|---|
-| `transitions` | Pasos reales del agente en el entorno. Es el presupuesto (`cost_unit`) de los cinco modelos. | Todos |
+| `transitions` | Pasos reales del agente en el entorno. Es la unidad de costo de los siete métodos. | Todos |
 | `simulator_calls` | Llamadas a la función que avanza el entorno. Consultar qué acciones están disponibles no cuenta. | Todos |
 | `updates` | Actualizaciones de la tabla Q o de la red | Todos |
 | `planning_updates` | Actualizaciones simuladas con el modelo de transiciones | Dyna-Q y Prioritized Sweeping |
@@ -377,6 +385,7 @@ consola muestra el tiempo por plan en milisegundos.
 | `fit_seconds_mean` | Tiempo medio de entrenamiento (`fit`) por semilla, incluidas las evaluaciones del monitor |
 | `fit_seconds_std` | Desviación estándar entre semillas; vacía con una sola semilla |
 | `fit_seconds_total` | Suma del tiempo de entrenamiento de todas las semillas |
+| `policy_rollout_seconds_mean` | Tiempo medio por recorrido directo de Random Search o Greedy, incluida la validación. |
 | `stop_rollout_seconds_mean` | Tiempo medio por plan completo con prioridad de STOP en la última evaluación, promediado entre semillas |
 | `seconds` (en `summary.csv`) | Tiempo de la ejecución completa del modelo, incluida la escritura de sus archivos |
 

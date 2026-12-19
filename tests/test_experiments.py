@@ -104,6 +104,8 @@ class ExperimentsTests(unittest.TestCase):
             experiments_config(directory, [])  # data and reference
             cheap["q_learning"] = {"params": dict(FAST["params"])}
             cheap["double_dqn"] = cheap["dqn"]
+            cheap["random_search"] = {"params": dict(FAST["params"])}
+            cheap["greedy"] = {"params": {}}
             config = write_config(directory, experiments=list(cheap), seeds=[9, 10])
             for key, values in cheap.items():
                 values["params"]["action_space"] = "cone"
@@ -118,6 +120,17 @@ class ExperimentsTests(unittest.TestCase):
                 with self.subTest(model=key):
                     report = json.loads((result / key / "report.json").read_text())
                     diagnostics = [seed["diagnostics"] for seed in report["seeds"]]
+                    if key in ("random_search", "greedy"):
+                        self.assertEqual(entry["seeds"], [9] if key == "greedy" else [9, 10])
+                        self.assertEqual(rows[key]["stop_policy_mean"], "")
+                        self.assertEqual(rows[key]["policy_checkpoint_mean"], "")
+                        self.assertGreaterEqual(float(rows[key]["policy_rollout_seconds_mean"]), 0)
+                        direct = sum(d["policy"]["npv_mean"] for d in diagnostics) / len(diagnostics)
+                        self.assertAlmostEqual(float(rows[key]["policy_final_mean"]), direct)
+                        self.assertIn("reference_npv", report["summary"])
+                        self.assertTrue((result / key / "seed-9" / "best_observed.csv").is_file())
+                        self.assertFalse((result / key / "seed-9" / "checkpoint.json").exists())
+                        continue
                     for column, metric in (("stop_policy_mean", "stop_policy"),
                                            ("stop_policy_checkpoint_mean", "best_stop_checkpoint")):
                         expected = sum(d[metric]["npv_mean"] for d in diagnostics) / len(diagnostics)

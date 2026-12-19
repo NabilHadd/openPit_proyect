@@ -1,0 +1,3 @@
+# Una trayectoria determinista, limitada por environment.max_steps.
+params:
+  action_space: cone

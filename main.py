@@ -139,6 +139,8 @@ def print_model(report: dict):
               f"ajuste={row['seconds']:.3f} s")
     print(f"  Tiempo de ajuste con evaluaciones: {summary['fit_seconds_mean']:.3f} s por semilla, "
           f"{summary['fit_seconds_total']:.3f} s en total")
+    if "policy_rollout_seconds_mean" in summary:
+        print(f"  Estrategia directa: {summary['policy_rollout_seconds_mean'] * 1000:.3f} ms por plan")
     if "stop_rollout_seconds_mean" in summary:
         print(f"  Política final con STOP: {summary['stop_rollout_seconds_mean'] * 1000:.3f} ms por plan")
     if "reference_npv" in summary:
@@ -169,7 +171,8 @@ def run_train(config: RunConfig) -> Path:
     return directory
 
 
-TIMING_COLUMNS = ("fit_seconds_mean", "fit_seconds_std", "fit_seconds_total", "stop_rollout_seconds_mean")
+TIMING_COLUMNS = ("fit_seconds_mean", "fit_seconds_std", "fit_seconds_total",
+                  "policy_rollout_seconds_mean", "stop_rollout_seconds_mean")
 
 POLICY_COLUMNS = (
     "stop_policy_mean", "stop_policy_checkpoint_mean", "policy_empty_rate", "stop_policy_empty_rate",

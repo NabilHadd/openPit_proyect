@@ -29,12 +29,16 @@ class EpisodeRecord:
 
 
 @dataclass(frozen=True)
-class PolicyRollout:
+class StrategyRollout:
     rollout: int
     plan: Plan
     evaluation: Evaluation
     steps: int
     end: str
+
+
+@dataclass(frozen=True)
+class PolicyRollout(StrategyRollout):
     tie_decisions: int
     all_zero_decisions: int
     unseen_state_decisions: int
@@ -45,7 +49,7 @@ class TabularRollout(PolicyRollout):
     stop_reason: str | None
 
 
-def policy_summary(rollouts: tuple[PolicyRollout, ...]) -> dict:
+def policy_summary(rollouts: tuple[StrategyRollout, ...]) -> dict:
     values = [r.evaluation.npv for r in rollouts]
     decisions = sum(r.steps for r in rollouts)
     empty = sum(not r.plan.extractions for r in rollouts)
@@ -60,9 +64,10 @@ def policy_summary(rollouts: tuple[PolicyRollout, ...]) -> dict:
         "empty_rate": empty / len(values),
         "immediate_stops": sum(r.end == STOP and r.steps == 1 for r in rollouts),
         "ends": dict(Counter(r.end for r in rollouts)),
-        "tie_decisions": sum(r.tie_decisions for r in rollouts) / decisions,
         "episode_cap_rollouts": sum(r.end == "episode_cap" for r in rollouts),
     }
+    if isinstance(rollouts[0], PolicyRollout):
+        result["tie_decisions"] = sum(r.tie_decisions for r in rollouts) / decisions
     if isinstance(rollouts[0], TabularRollout):
         result.update({
             "stop_reasons": dict(Counter(r.stop_reason for r in rollouts if r.stop_reason)),
@@ -72,7 +77,7 @@ def policy_summary(rollouts: tuple[PolicyRollout, ...]) -> dict:
     return result
 
 
-def compare_policy(rollouts: tuple[PolicyRollout, ...], reference_npv: float) -> dict[str, int]:
+def compare_policy(rollouts: tuple[StrategyRollout, ...], reference_npv: float) -> dict[str, int]:
     matches = sum(same_value(r.evaluation.npv, reference_npv) for r in rollouts)
     return {"policy_matches": matches, "policy_rollouts": len(rollouts),
             "policy_always_matches": int(matches == len(rollouts))}

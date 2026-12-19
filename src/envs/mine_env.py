@@ -106,6 +106,10 @@ class MineEnv:
         """Pending blocks of the cone of destination, in a valid extraction order."""
         return tuple(i for i in self.cone_order[destination] if i not in state.extracted)
 
+    def pending_value(self, state: State, destination: int) -> float:
+        """Net value before discount. All candidate cones share the current period."""
+        return sum(self.blocks[i].value for i in self.new_blocks(state, destination))
+
     def _usage(self, new_blocks) -> float:
         if self.parameters.capacity is None:
             return 0.0
